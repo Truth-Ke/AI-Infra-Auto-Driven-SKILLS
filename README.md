@@ -44,7 +44,6 @@ unprofiled timing separately before recommending a rollout.
 | Which layer accounts for a long interval? | [Layer analysis](skills/llm-pipeline-analysis/) and [Perfetto guides](skills/torch-profiler-layer-track/) | Original capture, anchor names, pass index, device and stream IDs. Synthetic lanes are for navigation. |
 | Is this a deployment regression? | [SGLang incident triage](skills/sglang-prod-incident-triage/), [vLLM incident triage](skills/vllm-prod-incident-triage/), and [benchmark schema](skills/llm-serving-auto-benchmark/references/result-schema.md) | Compare the same traffic mix and replica labels. Preserve request counts, error rates and the measured window. |
 | Running vLLM or SGLang on MetaX/MACA GPUs? | [MetaX vLLM support guide](docs/metax-vllm-support.md), [MACA platform reference](skills/maca-platform-reference/), and [vLLM eager op inventory](skills/vllm-eager-op-inventory/) | `mx_smi_manifest.py` JSON (HBM vs XTT separated), provenance five-tuple, `USE_PRECOMPILED_KERNEL`, and A/A band. |
-| Which discussion claims can I publish? | [Period selection](skills/wechat-scroll-ocr/references/period-reports.md) and [daily evidence](skills/discussion-daily-digest/references/input.md) | Keep source records and identifiers private. Verify dates, linked claims and redaction before sharing a report. |
 
 </details>
 
@@ -98,10 +97,7 @@ and runtime contract. Per-model diffusion runs live in
 | [`vllm-prod-incident-triage`](skills/vllm-prod-incident-triage/) | Collect read-only vLLM / vLLM-MetaX endpoint, metrics, and `mx-smi` bundles, classify MACA/vLLM V1 failure signatures, and route to replay, profiling, or `msprobe` precision RCA. |
 | [`model-architecture-diagram`](skills/model-architecture-diagram/) | Return original public architecture diagrams for popular LLM, VLM, MoE, OCR, and diffusion families. |
 | [`sglang-explainer-video`](skills/sglang-explainer-video/) | Turn an SGLang PR number or a technical article into a Chinese explainer video that fully explains its algorithms and code (length follows the material), with edge-tts narration, word-synced bilingual captions, a cover designed for each video, and ending links to the source and the cookbook, rendered with HyperFrames. |
-| [`wechat-scroll-ocr`](skills/wechat-scroll-ocr/) | Export a named macOS WeChat group or reuse its local archive to create a Chinese technical PDF, monthly report, or annual review with repository guides and resource links. |
-| [`discussion-daily-digest`](skills/discussion-daily-digest/) | Turn one day of discussion into a searchable, anonymous Chinese PDF that explains the questions, findings, corrections, and open issues and links to the public resources shared that day. |
 | [`model-pr-history-knowledge`](model-pr-optimization-history/) | Look up a checkpoint's implementation history and read the reviewed upstream changes before planning an optimization. |
-| [`x-infra-digest`](skills/x-infra-digest/) | Sweep the X timeline every two days for infra, agent and LLM posts, and turn them into one high-resolution long image per language, pushed to two Lark groups from your own account. |
 | [`maca-platform-reference`](skills/maca-platform-reference/) | Work on MetaX/MACA (C500/C550) GPU hosts: probe a hardware manifest, apply MACA measurement discipline and incident playbooks, route kernels (MCTlass/mcTriton), and delegate to the MetaX SGLang/vLLM skill set. |
 | [`sglang-eager-op-inventory`](skills/sglang-eager-op-inventory/) | Capture eager-mode SGLang prefill/decode operator inventories, map kernels to Python source, scan env gates, and verify env-variable effects with A/B diffs on MACA/NVIDIA. |
 | [`vllm-eager-op-inventory`](skills/vllm-eager-op-inventory/) | Capture eager-mode vLLM + `vllm_metax` prefill/decode operator inventories, map `torch_maca` kernels to Python source, scan `VLLM_METAX_*`/`VLLM_*` env gates, and verify effects with A/B diffs. |
@@ -131,9 +127,9 @@ the inspected source revisions.
 
 ## Releases
 
-The plugin manifests on `main` declare 0.14.0. They include local archive
-reports and discussion digests. Use the checkout when you need the full
-catalog above. The latest tagged release has its own snapshot.
+The plugin manifests on `main` declare 0.14.0 (MetaX/MACA vLLM + SGLang edition;
+unrelated non-AI-infra desktop/social skills from upstream are excluded). Use
+`tools/link_skills.py` to link the full AI-infra skill catalog.
 
 **[v0.12.1](https://github.com/BBuf/AI-Infra-Auto-Driven-SKILLS/releases/tag/v0.12.1)** · [Release notes](release-notes/v0.12.1.md) · [Plugin manifest](.claude-plugin/plugin.json)
 

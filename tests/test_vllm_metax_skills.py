@@ -59,6 +59,10 @@ def test_profiler_maca_vllm_classification_and_paths():
         "vllm/model_executor/models/qwen3.py:42 forward"
     )
     assert kh.is_cuda_launch_event("mcLaunchKernel", "maca_runtime")
+    ple_spec = next(
+        s for s in kh.FUSION_PATTERN_REGISTRY if s.pattern == "vLLM-MetaX Qwen4 packed PLE prefill convolution"
+    )
+    assert "_ple_conv_kernel" in ple_spec.active_kernel_names
 
 
 def test_pipeline_model_profiles_maca_kernels():
@@ -348,6 +352,25 @@ def test_vllm_incident_triage_signatures():
     assert healthy["primary_class"] == "unclassified"
     assert healthy["finding_count"] == 0
 
+    before_metrics = "\n".join(
+        [
+            'vllm:request_success_total{finished_reason="stop"} 10',
+            'vllm:time_to_first_token_seconds_sum{model_name="m"} 2.0',
+            'vllm:time_to_first_token_seconds_count{model_name="m"} 10',
+        ]
+    )
+    after_metrics = "\n".join(
+        [
+            'vllm:request_success_total{finished_reason="stop"} 15',
+            'vllm:time_to_first_token_seconds_sum{model_name="m"} 3.5',
+            'vllm:time_to_first_token_seconds_count{model_name="m"} 15',
+        ]
+    )
+    cmp = it.compare_vllm_metrics(before_metrics, after_metrics)
+    assert cmp["interval"]["requests"] == 5.0
+    assert abs(cmp["interval"]["avg_ttft_seconds"] - 0.3) < 1e-6
+    assert not cmp["unavailable"]
+
     q = it.triage_log_text(
         "",
         metrics={"vllm:num_requests_waiting": 12.0, "vllm:kv_cache_usage_perc": 0.96},
@@ -412,3 +435,86 @@ options:
     bad = sh.validate_flags("--nonexistent-flag 1", cap)
     assert bad["valid"] is False
     assert bad["unknown_flags"] == ["--nonexistent-flag"]
+
+
+def test_compact_gpu_tracks_preserves_maca_process_metadata_on_stream_zero():
+    mod_dir = str(ROOT / "skills/torch-profiler-layer-track/scripts")
+    if mod_dir not in sys.path:
+        sys.path.insert(0, mod_dir)
+    cgt = load_module("skills/torch-profiler-layer-track/scripts/compact_gpu_tracks.py", "cgt_mx")
+    doc = {
+        "traceEvents": [
+            {"ph": "M", "name": "process_name", "pid": 0, "tid": 0, "args": {"name": "VLLM::EngineCore"}},
+            {"ph": "M", "name": "process_labels", "pid": 0, "tid": 0, "args": {"labels": "GPU 0"}},
+            {"ph": "M", "name": "process_sort_index", "pid": 0, "tid": 0, "args": {"sort_index": 5000000}},
+            {"ph": "M", "name": "thread_name", "pid": 0, "tid": 0, "args": {"name": "stream 0 "}},
+            {"ph": "M", "name": "thread_sort_index", "pid": 0, "tid": 0, "args": {"sort_index": 0}},
+            {
+                "ph": "X",
+                "cat": "kernel",
+                "name": "rms_norm_default_kernel",
+                "pid": 0,
+                "tid": 0,
+                "ts": 100.0,
+                "dur": 10.0,
+                "args": {"device": 0, "stream": 0},
+            },
+        ]
+    }
+    compacted, report = cgt.compact(doc, max_lanes=10)
+    report["source_json_sha256"] = cgt.logical_digest(doc)
+    assert any(e.get("name") == "process_name" for e in compacted["traceEvents"])
+    assert any(e.get("name") == "process_labels" for e in compacted["traceEvents"])
+    restored = cgt.restore(compacted, report)
+    assert cgt.logical_digest(restored) == report["source_json_sha256"]
+
+
+def test_vllm_fusion_rules_ple_conv_and_no_gate_false_positive():
+    tp_dir = str(ROOT / "skills/llm-torch-profiler-analysis/scripts")
+    if tp_dir not in sys.path:
+        sys.path.insert(0, tp_dir)
+    kh = load_module("skills/llm-torch-profiler-analysis/scripts/triage_kernel_helpers.py", "kh_vllm_mx")
+    rows = [
+        kh.KernelRow(
+            name="_ple_conv_kernel",
+            category=kh.classify_kernel("_ple_conv_kernel"),
+            aggregate=kh.Aggregate(total_us=4185.0, count=2, max_us=2100.0),
+            location="unresolved",
+            cpu_op="mcModuleLaunchKernel",
+            entry=None,
+        ),
+        kh.KernelRow(
+            name="chunk_gated_delta_rule_fwd_kernel_h_blockdim64",
+            category=kh.classify_kernel("chunk_gated_delta_rule_fwd_kernel_h_blockdim64"),
+            aggregate=kh.Aggregate(total_us=49910.0, count=60, max_us=900.0),
+            location="unresolved",
+            cpu_op="mcModuleLaunchKernel",
+            entry=None,
+        ),
+        kh.KernelRow(
+            name="_hc_gate_mix_kernel",
+            category=kh.classify_kernel("_hc_gate_mix_kernel"),
+            aggregate=kh.Aggregate(total_us=33000.0, count=60, max_us=600.0),
+            location="unresolved",
+            cpu_op="mcModuleLaunchKernel",
+            entry=None,
+        ),
+        kh.KernelRow(
+            name="void mctlass::Kernel<MacaGemmMoe>",
+            category=kh.classify_kernel("void mctlass::Kernel<MacaGemmMoe>"),
+            aggregate=kh.Aggregate(total_us=61420.0, count=40, max_us=1600.0),
+            location="unresolved",
+            cpu_op="mcLaunchKernel",
+            entry=None,
+        ),
+    ]
+    found = kh.detect_fusion_opportunities(
+        rows,
+        200000.0,
+        {"model_path": "qwen4"},
+        framework="vllm",
+        min_evidence_share_pct=0.0,
+    )
+    patterns = {item.pattern for item in found}
+    assert "vLLM-MetaX Qwen4 packed PLE prefill convolution" in patterns
+    assert "vLLM-origin DSV3 router GEMM" not in patterns

@@ -231,6 +231,14 @@ def compact(document, *, max_lanes=10, pid=None):
             "thread_sort_index",
         ):
             retired.append(dict(source_event_index=index, event=event))
+        elif event.get("ph") == "M" and event.get("name") in (
+            "process_name",
+            "process_labels",
+            "process_sort_index",
+        ):
+            # Process-level metadata (e.g., MetaX torch_maca GPU stream 0
+            # carries tid=0 and shares (pid, 0) with process metadata).
+            continue
         elif event.get("ph") in ("s", "t", "f"):
             matches = flow_matches(
                 event,

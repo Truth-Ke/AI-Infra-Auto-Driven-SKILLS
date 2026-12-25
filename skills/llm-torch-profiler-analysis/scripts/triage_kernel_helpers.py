@@ -448,7 +448,17 @@ FUSION_PATTERN_REGISTRY: Tuple[FusionPatternSpec, ...] = (
         ),
         active_kernel_names=("_qwen4_varlen_conv_kernel",),
         rationale_hint=(
-            "The packed convolution ran. Inspect state writeback and SiLU separately."
+            "The packed convolution ran. Inspect state writeback and SiLU"
+            " separately."
+        ),
+    ),
+    FusionPatternSpec(
+        pattern="vLLM-MetaX Qwen4 packed PLE prefill convolution",
+        candidate_path="vllm_metax/models/qwen4_exp/__init__.py",
+        active_kernel_names=("_ple_conv_kernel",),
+        rationale_hint=(
+            "The MetaX vLLM packed PLE convolution (`_ple_conv_kernel`) ran. "
+            "Inspect `_ple_conv_writeback_kernel` and `_ple_gate_kernel` separately."
         ),
     ),
     FusionPatternSpec(
@@ -1155,8 +1165,8 @@ FUSION_PATTERN_REGISTRY: Tuple[FusionPatternSpec, ...] = (
         ),
         active_keywords=("dsv3_router_gemm", "fp32_router_gemm"),
         split_groups=(
-            ("router", "gate", "router logits"),
-            ("gemm", "matmul", "cublas", "cutlass"),
+            ("router", "moe_gate", "moe_fused_gate", "gate_linear", "router logits"),
+            ("gemm", "matmul", "cublas", "cutlass", "mcblas", "mctlass"),
         ),
         rationale_hint=(
             "vLLM has a specialized DeepSeek router GEMM family for small"
@@ -2715,7 +2725,7 @@ def model_path_from_server_args(server_args: Optional[dict]) -> str:
 def fusion_framework_hints(spec: FusionPatternSpec) -> set[str]:
     text = normalize_text(spec.candidate_path).lower()
     hints: set[str] = set()
-    if "vllm/" in text:
+    if any(token in text for token in ("vllm/", "vllm_metax/")):
         hints.add("vllm")
     if any(token in text for token in ("tokenspeed/", "tokenspeed-", "tokenspeed_")):
         hints.add("tokenspeed")

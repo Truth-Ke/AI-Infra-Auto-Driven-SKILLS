@@ -70,9 +70,13 @@ Prefer native tooling when it gives better coverage:
   for the other frameworks
 - MetaX/MACA: use the deployed SGLang `python -m sglang.benchmark.serving`
   with a pinned local tokenizer and offline HF environment
-  (`HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1`), or `vllm bench serve` for a
-  vLLM-on-MACA image. Check devices with `mx-smi` and collect the hardware
-  manifest from the maca skill before launching anything.
+  (`HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1`), or `VLLM_PLUGINS="" vllm bench serve`
+  for a vLLM-on-MACA image (setting `VLLM_PLUGINS=""` keeps the HTTP client from
+  loading `vllm_metax`/`mcoplib` and avoids MACA exit-time `mxkwCreateQueueBlock`
+  hangs when sharing a GPU with `vllm serve`; do **not** use `CUDA_VISIBLE_DEVICES=""`
+  on MACA because `mcoplib` segfaults on import with zero visible GPUs). Check
+  devices with `mx-smi` and collect the hardware manifest from the maca skill
+  before launching anything.
 
 TensorRT-LLM has one hard scope rule in this skill: the current server is PyTorch-only; older images must select pytorch. Do not search TensorRT-LLM backend
 choice. If a request, config, or candidate asks for `trt`, an engine backend, or

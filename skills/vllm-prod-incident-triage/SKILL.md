@@ -30,6 +30,14 @@ path on MACA.
      --log-file /path/to/vllm_server.log \
      --bundle-dir /tmp/vllm_incident_bundle
    ```
+   To compare two `/metrics` scrapes across a latency/queue window (counter
+   deltas and interval average TTFT/TPOT/queue wait with histogram consistency
+   checks):
+   ```bash
+   python3 skills/vllm-prod-incident-triage/scripts/vllm_incident_tool.py compare-metrics \
+     --before /tmp/bundle_t0/metrics.txt \
+     --after /tmp/bundle_t1/metrics.txt
+   ```
 3. **Branch by fault class**:
    - **MACA queue wedge** (`mxc_queue_acquire failed` / `mxkwCreateQueueBlock`):
      stop launching immediately, wait >= 60 s, run the 1-GPU MACA init smoke

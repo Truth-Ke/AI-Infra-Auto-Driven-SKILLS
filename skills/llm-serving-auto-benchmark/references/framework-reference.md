@@ -65,7 +65,11 @@ vllm serve <model> \
   --max-num-batched-tokens 8192 \
   --enable-chunked-prefill
 
-vllm bench serve \
+# On MetaX/MACA, pass VLLM_PLUGINS="" to the HTTP benchmark client so it skips
+# loading vllm_metax/mcoplib (avoids exit-time mxkwCreateQueueBlock hangs when
+# sharing a host GPU with `vllm serve`, and avoids the mcoplib segfault caused
+# by `CUDA_VISIBLE_DEVICES=""`).
+VLLM_PLUGINS="" vllm bench serve \
   --backend vllm \
   --base-url http://127.0.0.1:8000 \
   --model <model> \
@@ -78,6 +82,7 @@ vllm bench serve \
 
 On MetaX/MACA (`vllm` + `vllm_metax` plugin):
 - Probe the target CLI with `scripts/scan_vllm_cli_help.py --vllm-bin <vllm>` before sweeping flags.
+- Always prefix `vllm bench serve` with `VLLM_PLUGINS=""` on MetaX hosts (never `CUDA_VISIBLE_DEVICES=""`, which segfaults `mcoplib` on import).
 - Record `vllm`, `vllm_metax`, `mcoplib`, `torch`, `USE_PRECOMPILED_KERNEL` (`1`=mcoplib, `0`=source), and any `VLLM_METAX_*` / `MACA_VLLM_*` env vars (unknown `VLLM_*` vars are flagged by `MacaPlatformBase.validate_environ()`).
 - Keep NVIDIA-only flags (CuTe-DSL, NVFP4 SM100, FlashInfer TRT-LLM AR fusion) out of MetaX candidate grids; use backends registered in `vllm_metax/v1/attention/registry.py`.
 

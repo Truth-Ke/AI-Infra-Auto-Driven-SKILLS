@@ -32,10 +32,10 @@ python3 skills/maca-platform-reference/scripts/mx_smi_manifest.py --with-package
 | --- | --- | --- |
 | Platform manifest, measurement discipline, incident playbook, kernel routing | [`maca-platform-reference`](../skills/maca-platform-reference/SKILL.md) | `scripts/mx_smi_manifest.py` |
 | Eager prefill/decode op inventory & `VLLM_METAX_*` / `VLLM_*` env A/B | [`vllm-eager-op-inventory`](../skills/vllm-eager-op-inventory/SKILL.md) | `launch_eager.py`, `capture_eager.py`, `parse_trace.py`, `diff_inventory.py`, `scan_env_gates.py`, `make_report.py`, `run_all.sh` |
-| Production incident bundle collection & MetaX/vLLM V1 failure triage | [`vllm-prod-incident-triage`](../skills/vllm-prod-incident-triage/SKILL.md) | `scripts/vllm_incident_tool.py` (`collect`, `triage`) |
+| Production incident bundle collection, Prometheus interval diff & MetaX/vLLM V1 failure triage | [`vllm-prod-incident-triage`](../skills/vllm-prod-incident-triage/SKILL.md) | `scripts/vllm_incident_tool.py` (`collect`, `triage`, `compare-metrics`) |
 | Out-of-tree model adaptation, registry/attention/csrc/patch boundaries & model trimming | [`vllm-metax-model-support`](../skills/model-optimization/vllm-metax-model-support/SKILL.md) | `scripts/inspect_vllm_metax_plugin.py` |
 | Torch Profiler triage (single or mapping+formal) with MACA kernel classification | [`llm-torch-profiler-analysis`](../skills/llm-torch-profiler-analysis/SKILL.md) | `analyze_llm_torch_profile.py`, `run_vllm_torch_profile_host.sh --platform maca` |
-| Per-layer pipeline timeline with MACA universal kernel rules | [`llm-pipeline-analysis`](../skills/llm-pipeline-analysis/SKILL.md) | `model_profiles.py`, `layer_timeline_analyzer.py`, `layer_kernel_breakdown.py` |
+| Per-layer pipeline timeline & verified Perfetto layer/GPU track compaction | [`llm-pipeline-analysis`](../skills/llm-pipeline-analysis/SKILL.md), [`torch-profiler-layer-track`](../skills/torch-profiler-layer-track/SKILL.md) | `layer_timeline_analyzer.py`, `add_layer_track.py`, `compact_gpu_tracks.py` |
 | Startup HBM breakdown & concurrency planner (`vram` vs `xtt` separated) | [`llm-serving-capacity-planner`](../skills/llm-serving-capacity-planner/SKILL.md) | `capacity_analyzer.py --mx-smi-manifest` / `--mx-smi-file` |
 | Serving benchmark & vLLM CLI capability scan (`--help=all`) | [`llm-serving-auto-benchmark`](../skills/llm-serving-auto-benchmark/SKILL.md) | `scan_vllm_cli_help.py`, `normalize_serving_result.py`, `compare_benchmark_results.py` |
 
@@ -49,6 +49,11 @@ python3 skills/maca-platform-reference/scripts/mx_smi_manifest.py --with-package
   sets `enable_cutedsl_warmup=False` and `enable_flashinfer_autotune=False`,
   pins MLA prefill to `FLASH_ATTN`, and registers `USE_PRECOMPILED_KERNEL` in
   compile cache factors.
+- **Benchmark client isolation (`VLLM_PLUGINS=""`)**: on MetaX hosts, run
+  `VLLM_PLUGINS="" vllm bench serve ...` so the HTTP benchmark client does not
+  load `vllm_metax`/`mcoplib`. Running bare `vllm bench serve` while `vllm serve`
+  occupies GPU 0 can hang at exit with `mxkwCreateQueueBlock` timeouts, while
+  `CUDA_VISIBLE_DEVICES=""` segfaults `mcoplib` on import.
 - **CLI flag drift**: always probe `vllm serve --help=all` and
   `vllm bench serve --help=all` with `scan_vllm_cli_help.py` before launching
   sweeps (for example, vLLM 0.35.0 uses `--disable-prefix-caching`, not
@@ -57,8 +62,10 @@ python3 skills/maca-platform-reference/scripts/mx_smi_manifest.py --with-package
   GPU-accessible host system memory (`xtt_*`) separately; never sum them into
   one HBM budget.
 - **Profiler traces (`torch_maca`)**: stack frames are emitted as
-  `python_function` events (`Python id` / `Python parent id`), and vLLM V1
-  writes CPU-only `*.async_llm.*.pt.trace.json.gz` alongside worker traces
+  `python_function` events (`Python id` / `Python parent id`), GPU stream 0
+  shares `(pid=0, tid=0)` with `process_name`/`process_labels`/`process_sort_index`
+  metadata events (handled by `compact_gpu_tracks.py`), and vLLM V1 writes
+  CPU-only `*.async_llm.*.pt.trace.json.gz` alongside worker traces
   (`dp0_pp0_tp0_..._rank0.*.pt.trace.json.gz`). All vLLM-MetaX trace scripts
   in this repository handle both formats and filter frontend traces.
 
@@ -69,7 +76,11 @@ Verified on MetaX `MXC550-PL` (2x64 GiB HBM, MACA `3.10.3.5`, KMD `3.4.24`,
 `mcoplib 0.4.16`):
 
 - `mx_smi_manifest.py --with-packages` (device inventory, HBM vs XTT, clocks, runtime origins)
+- `tools/link_skills.py --apply` on MetaX host
 - `inspect_vllm_metax_plugin.py` on live `vLLM-metax` checkout
 - `scan_vllm_cli_help.py` on live `vllm 0.35.0` (`serve` + `bench serve`)
-- `llm-torch-profiler-analysis` on real Qwen4 MetaX vLLM traces and live Qwen2.5-0.5B traces
-- Full live `vllm-eager-op-inventory` (`launch_eager.py` -> `vllm_incident_tool.py collect/triage` -> `capture_eager.py --mode both` -> clean `--stop` -> `parse_trace.py` -> `scan_env_gates.py` -> `make_report.py`) and `capacity_analyzer.py --mx-smi-manifest`
+- `VLLM_PLUGINS="" vllm bench serve` + `normalize_serving_result.py --client vllm` + `compare_benchmark_results.py`
+- `vllm_incident_tool.py` (`collect`, `triage`, and `compare-metrics` across live Prometheus scrapes)
+- `llm-torch-profiler-analysis --framework vllm` on real Qwen4 MetaX vLLM traces (`_ple_conv_kernel`, `_qsa_sparse_paged_gqa_splitk_kernel`, `_gdn_maca_fused_prefill_conv_kernel`, `mcblas`, `mctlass`, `mccl`) and live Qwen2.5-0.5B traces
+- `llm-pipeline-analysis` (`layer_timeline_analyzer.py`), `torch-profiler-layer-track` (`add_layer_track.py`, `compact_gpu_tracks.py`, and `--restore-from` SHA-256 verification), and `model-compute-simulation` (`extract_compute_flow_from_trace.py`) on live `torch_maca` traces
+- Full live `vllm-eager-op-inventory` A/B (`VLLM_METAX_ENABLE_FA_SPLIT_FORWARD=0` vs default: `launch_eager.py` -> `capture_eager.py` -> clean `--stop` -> `parse_trace.py` -> `diff_inventory.py --level code` -> `scan_env_gates.py` -> `make_report.py`) and `capacity_analyzer.py --mx-smi-manifest`

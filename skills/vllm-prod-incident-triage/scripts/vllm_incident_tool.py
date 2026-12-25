@@ -346,6 +346,97 @@ def run_triage(args: argparse.Namespace) -> int:
     return 0
 
 
+def parse_prometheus_series(metrics_text: str) -> dict[str, dict[tuple[tuple[str, str], ...], float]]:
+    """Parse Prometheus text into metric_name -> {sorted_label_tuple: value}."""
+    label_re = re.compile(r'([a-zA-Z_:][a-zA-Z0-9_:]*)="((?:[^"\\]|\\.)*)"')
+    series: dict[str, dict[tuple[tuple[str, str], ...], float]] = {}
+    for line in metrics_text.splitlines():
+        if not line or line.startswith("#"):
+            continue
+        m = METRIC_RE.match(line)
+        if not m:
+            continue
+        try:
+            val = float(m.group("value"))
+        except ValueError:
+            continue
+        raw_labels = m.group("labels") or ""
+        labels = tuple(sorted(label_re.findall(raw_labels)))
+        series.setdefault(m.group("name"), {})[labels] = val
+    return series
+
+
+def compare_vllm_metrics(before_text: str, after_text: str) -> dict[str, Any]:
+    """Compute counter deltas and interval average TTFT/TPOT/queue latency between two vLLM /metrics scrapes."""
+    before = parse_prometheus_series(before_text)
+    after = parse_prometheus_series(after_text)
+    unavailable: dict[str, str] = {}
+
+    def counter_deltas(name: str) -> dict[tuple[tuple[str, str], ...], float]:
+        b_map = before.get(name, {})
+        a_map = after.get(name, {})
+        out: dict[tuple[tuple[str, str], ...], float] = {}
+        for k in set(b_map) & set(a_map):
+            d = a_map[k] - b_map[k]
+            if d < 0:
+                unavailable[name] = "counter reset detected between scrapes"
+                return {}
+            out[k] = d
+        return out
+
+    interval: dict[str, Any] = {}
+    series_deltas: dict[str, Any] = {}
+    for field, metric in (
+        ("requests", "vllm:request_success_total"),
+        ("prompt_tokens", "vllm:prompt_tokens_total"),
+        ("generation_tokens", "vllm:generation_tokens_total"),
+        ("preemptions", "vllm:num_preemptions_total"),
+    ):
+        deltas = counter_deltas(metric)
+        interval[field] = sum(deltas.values()) if deltas else None
+        series_deltas[field] = [
+            {"labels": dict(k), "delta": v} for k, v in sorted(deltas.items())
+        ]
+
+    for field, prefix in (
+        ("ttft", "vllm:time_to_first_token_seconds"),
+        ("tpot", "vllm:time_per_output_token_seconds"),
+        ("queue_wait", "vllm:request_queue_time_seconds"),
+    ):
+        sums = counter_deltas(prefix + "_sum")
+        counts = counter_deltas(prefix + "_count")
+        if sums and counts and sums.keys() != counts.keys():
+            unavailable[prefix] = "histogram sum/count labels disagree"
+            sums = {}
+        elif sums and counts and any(counts[k] == 0 and sums[k] > 0 for k in counts):
+            unavailable[prefix] = "histogram sum increased without observations"
+            sums = {}
+        series_deltas[field] = [
+            {
+                "labels": dict(k),
+                "count": counts[k],
+                "sum_seconds": sums[k],
+                "average_seconds": (sums[k] / counts[k]) if counts[k] > 0 else None,
+            }
+            for k in sorted(sums)
+            if k in counts
+        ]
+        total_cnt = sum(counts.values()) if sums and counts else 0.0
+        interval[f"avg_{field}_seconds"] = (sum(sums.values()) / total_cnt) if total_cnt > 0 else None
+
+    return {"interval": interval, "series": series_deltas, "unavailable": unavailable}
+
+
+def run_compare_metrics(args: argparse.Namespace) -> int:
+    before_text = Path(args.before).read_text(encoding="utf-8", errors="replace")
+    after_text = Path(args.after).read_text(encoding="utf-8", errors="replace")
+    result = compare_vllm_metrics(before_text, after_text)
+    if args.output:
+        Path(args.output).write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="command", required=True)
@@ -364,6 +455,11 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--bundle-dir", default=None)
     t.add_argument("--format", choices=["text", "json"], default="text")
     t.add_argument("--output", default=None)
+
+    cm = sub.add_parser("compare-metrics", help="compare two vLLM /metrics scrapes for counter deltas and interval latencies")
+    cm.add_argument("--before", required=True)
+    cm.add_argument("--after", required=True)
+    cm.add_argument("--output", default=None)
     return ap
 
 
@@ -371,6 +467,8 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "collect":
         return collect_bundle(args)
+    if args.command == "compare-metrics":
+        return run_compare_metrics(args)
     return run_triage(args)
 
 
