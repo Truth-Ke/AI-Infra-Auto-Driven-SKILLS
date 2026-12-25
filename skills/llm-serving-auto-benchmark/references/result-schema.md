@@ -13,6 +13,8 @@ must agree.
 | `max_p50_ttft_ms` | both | float, milliseconds, p50 |
 | `max_p50_tpot_ms` | both | float, milliseconds, p50 |
 | `max_p50_e2e_ms` | both | float, milliseconds, median whole-request latency |
+| `max_p50_itl_ms` | both | float, median observed streaming interval in ms |
+| `max_p99_itl_ms` | both | float, 99th percentile observed streaming interval in ms |
 | `min_success_rate` | both | float in [0, 1] |
 | `passed` | result only | bool; recomputed after the run |
 
@@ -121,7 +123,7 @@ values; this schema is not tied to H100.
     "notes": ""
   },
   "server_command": "python -m sglang.launch_server ...",
-  "benchmark_command": "python -m sglang.benchmark.serving ...",
+  "benchmark_command": "python -m sglang.benchmark.server_traffic ...",
   "validated_cli_flags": {
     "server": ["tp_size", "attention_backend"],
     "benchmark": ["dataset_name", "request_rate", "max_concurrency"]
@@ -130,7 +132,7 @@ values; this schema is not tied to H100.
     "server_log": "/bench/sglang/server.log",
     "raw_result": "/bench/sglang/results.jsonl",
     "server_help": "/bench/sglang/help_launch_server.txt",
-    "benchmark_help": "/bench/sglang/help_benchmark_serving.txt"
+    "benchmark_help": "/bench/sglang/help_server_traffic.txt"
   }
 }
 ```
@@ -160,8 +162,18 @@ Optional blocks:
 
 ## Import a raw serving-client result
 
+The current SGLang client [appends one JSON object per invocation](https://github.com/sgl-project/sglang/blob/c062b3f132ff57d21990a5b62f0f9f336ebe11a2/python/sglang/benchmark/server_traffic.py#L811-L834).
+Give each trial a fresh JSONL path or specify a one-based `--record`. With
+`--output-details` the raw file includes generated text and per-request
+intervals. Keep it private. When normalized streaming ITL is present,
+`sglang_itl_inputs` records the client backend and the exported acceptance
+length if available. Both can affect the [ITL sample set](framework-reference.md#serving-cli-compatibility).
+Confirm the client revision before pooling results. Older records without
+these fields cannot establish the adjustment mode.
+
+
 Use `scripts/normalize_serving_result.py` for generation results written by
-`python -m sglang.benchmark.serving` or `vllm bench serve`. The client can
+`python -m sglang.benchmark.server_traffic` or `vllm bench serve`. The client can
 target any compatible server. Start with a JSON metadata file for the actual
 candidate. Include its identity, workload, hardware, commands, measurement
 kind, status and reported SLA decision. Leave the `metrics` block out.
@@ -205,7 +217,7 @@ per output token within each request after its first token. Both clients
 serialize a zero TPOT summary for an empty sample. The importer omits TPOT
 when detailed lengths contain no multi-token request. For summary-only
 results it omits an ambiguous zero unless total output tokens exceed completed
-requests. Set `workload.streaming` from the actual run. Non-streaming runs
+requests. Set `workload.streaming` from the actual run. ITL limits require the JSON boolean `true`. Non-streaming runs
 can supply whole-request timing and throughput. Peak tokens/s, goodput under
 per-request SLOs, queue-inclusive E2E, and probe measurements each have their
 own scope and stay in the raw artifact.

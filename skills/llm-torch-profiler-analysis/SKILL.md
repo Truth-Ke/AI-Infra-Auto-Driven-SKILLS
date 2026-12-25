@@ -75,6 +75,12 @@ and paged-attention kernels by the names the host actually emits — probe the
 installed stack first, because kernel families and library builds differ from
 NVIDIA captures. See the [Qwen4 layer boundaries](../llm-pipeline-analysis/SKILL.md#layer-type-classification).
 
+To check whether a small fusion actually ran, pass `--min-fusion-share-pct 0`.
+The default fusion table shows rows with at least 1% of stage kernel time.
+The [Qwen4 packed PLE prefill example](examples/qwen4-ple/README.md) includes
+replayable GPU excerpts from both H200 stages for each setting, and the exact
+launch required for a match.
+
 For rank skew or collective waits, analyze each worker file separately. For an
 SGLang merged file, pass its path explicitly with e.g. `--pid-substring '[TP01-EP00]'`.
 Use the full label visible on that worker's GPU PID. The filter applies to the

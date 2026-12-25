@@ -57,7 +57,9 @@ servers.
 Prefer native tooling when it gives better coverage:
 
 - SGLang: current public cookbooks use `sglang serve`; `python -m
-  sglang.launch_server` remains accepted. Prefer `python -m sglang.benchmark.serving`
+  sglang.launch_server` remains accepted. Prefer `python -m sglang.benchmark.server_traffic`.
+  Check the installed client and [how it counts intervals](references/framework-reference.md#serving-cli-compatibility)
+  before comparing speculative and baseline ITL.
 - vLLM: `vllm bench sweep serve` for server-parameter sweeps, otherwise
   `vllm serve` plus `vllm bench serve`
 - TensorRT-LLM (NVIDIA-only): `trtllm-serve` for the OpenAI-compatible server plus the
@@ -262,7 +264,7 @@ Run only the commands for the requested framework set:
 ```bash
 sglang serve --help
 python -m sglang.launch_server --help
-python -m sglang.benchmark.serving --help
+python -m sglang.benchmark.server_traffic --help
 vllm serve --help
 vllm serve --help=all
 vllm bench serve --help
@@ -415,14 +417,14 @@ Launch each SGLang candidate manually. The auto-benchmark module was removed in 
 Benchmark with the current serving client:
 
 ```bash
-python -m sglang.benchmark.serving \
+python -m sglang.benchmark.server_traffic \
   --backend sglang \
   --dataset-name random \
   --random-input-len 1024 \
   --random-output-len 256 \
   --num-prompts 80 \
   --request-rate 8 \
-  --output-file /path/to/sglang/results.json \
+  --output-file /path/to/sglang/results.jsonl \
   --output-details
 ```
 
@@ -623,6 +625,12 @@ client that wrote the file, including when it benchmarked a different server.
 For speculative runs, check whether the imported accept length came from the
 final SGLang server snapshot or the vLLM server counter delta. See the
 [result schema and commands](references/result-schema.md).
+
+For a streaming smoothness target, set `max_p99_itl_ms` or `max_p50_itl_ms`
+and retain the corresponding measured interval percentile. For example, a
+candidate with a 6 ms median TPOT and an 80 ms p99 ITL misses a 50 ms tail
+interval limit. A one-chunk response supplies no interval evidence. The
+comparator keeps such a run out of the winners when an ITL limit is set.
 
 Run the comparator on the normalized JSONL:
 

@@ -257,3 +257,17 @@ not dedicated HBM. L20 is the official 48GB SKU; do not infer a capacity for
 custom SKUs require measured totals. MetaX C500/C550 values are resolved by
 probing the host, not by name inference. Official
 source URLs are stored with each newly added hardware entry.
+
+### Explain a drop in concurrency
+
+For independent cold requests, separate useful tokens from reserved page tails and unallocated slots.
+With 257 KV slots, a 64-slot page and an eight-request limit, 64-token requests fit four times.
+At 65 tokens, each request reserves 128 slots. Two fit, with 130 useful tokens,
+126 padding slots and one unallocated slot. Raising the scheduler cap cannot help this case.
+At a two-request limit and 64 tokens each, 129 slots remain unallocated. Check the
+scheduler cap before considering more memory.
+
+Use `binding_constraint` in JSON to distinguish those cases, a tie, or a context
+rejection. `kv_upper_bound` means the request cap was unavailable. Without a logged
+page size the estimate uses one slot per token. These are capacity estimates for
+equal lengths, without prefix reuse, and do not predict achieved throughput.

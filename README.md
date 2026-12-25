@@ -4,7 +4,7 @@
 
 **Benchmark LLM serving, read a GPU trace, or plan support for a new model with a coding agent.**
 
-[Install](#install) · [Explore the skills](#skills) · [Search model PR history](#model-pr-history)
+[Replay a trace](#replay-a-trace) · [Install](#install) · [Explore the skills](#skills) · [Search model PR history](#model-pr-history)
 
 </div>
 
@@ -15,6 +15,39 @@
 | Read a Torch Profiler trace | Eight single-GPU Qwen-Image-2.1-Turbo traces across BF16 and MXFP8 | A contributor found five false MoE matches on this dense model. Checking for MoE evidence removed all five while retaining the QK RMSNorm + RoPE match. [Trace findings and regression tests](https://github.com/BBuf/AI-Infra-Auto-Driven-SKILLS/pull/204) |
 | Plan model support | A [worked example](docs/assets/sglang-model-day0-support-demo/scope-contract.md) for a fictional vision-language checkpoint with speculative decoding | The [validation matrix](docs/assets/sglang-model-day0-support-demo/validation-matrix.md) specifies what to check when draft tokens are rejected, how to test state transfer, and which results would pass. |
 
+## Replay a trace
+
+**Did Qwen4 execute the packed convolution during decode?** From the repository
+root, inspect a [recorded H200 prefill](skills/llm-torch-profiler-analysis/examples/qwen4-ple/).
+This reads a GPU-only excerpt locally. No model download or server is needed.
+
+```bash
+P=skills/llm-torch-profiler-analysis
+python3 "$P/scripts/analyze_llm_torch_profile.py" --framework sglang \
+  --min-fusion-share-pct 0 --input "$P/examples/qwen4-ple/h200/fusion-1-EXTEND.trace.json.gz"
+```
+
+Look for **Qwen4 packed PLE prefill convolution**. Replace `EXTEND` with
+`DECODE` and repeat, then try `fusion-0` for both stages. The packed
+convolution and its state writeback each appear once in the enabled prefill
+and zero times in the other three excerpts. The [paired responses](skills/llm-torch-profiler-analysis/examples/qwen4-ple/h200/observations.json)
+agree on the first token in 16 of 16 pairs and on all eight tokens in 11 of
+16 pairs. The trace establishes dispatch. Assess output differences and
+unprofiled timing separately before recommending a rollout.
+
+<details>
+<summary>Choose a starting point for a different investigation</summary>
+
+| Question | Start here | Evidence to keep |
+| --- | --- | --- |
+| Can I run this model on the proposed GPU? | [Native deployment recipes](skills/llm-serving-auto-benchmark/configs/cookbook-llm/README.md#native-sglang-cookbook) and [capacity planner](skills/llm-serving-capacity-planner/) | Source revision, exact hardware selector, launch environment, per-rank startup log and request lengths. |
+| Which layer accounts for a long interval? | [Layer analysis](skills/llm-pipeline-analysis/) and [Perfetto guides](skills/torch-profiler-layer-track/) | Original capture, anchor names, pass index, device and stream IDs. Synthetic lanes are for navigation. |
+| Is this a deployment regression? | [SGLang incident triage](skills/sglang-prod-incident-triage/), [vLLM incident triage](skills/vllm-prod-incident-triage/), and [benchmark schema](skills/llm-serving-auto-benchmark/references/result-schema.md) | Compare the same traffic mix and replica labels. Preserve request counts, error rates and the measured window. |
+| Running vLLM or SGLang on MetaX/MACA GPUs? | [MetaX vLLM support guide](docs/metax-vllm-support.md), [MACA platform reference](skills/maca-platform-reference/), and [vLLM eager op inventory](skills/vllm-eager-op-inventory/) | `mx_smi_manifest.py` JSON (HBM vs XTT separated), provenance five-tuple, `USE_PRECOMPILED_KERNEL`, and A/A band. |
+| Which discussion claims can I publish? | [Period selection](skills/wechat-scroll-ocr/references/period-reports.md) and [daily evidence](skills/discussion-daily-digest/references/input.md) | Keep source records and identifiers private. Verify dates, linked claims and redaction before sharing a report. |
+
+</details>
+
 ## Install
 
 In Claude Code, run both commands.
@@ -24,18 +57,24 @@ In Claude Code, run both commands.
 /plugin install ai-infra-auto-driven-skills@ai-infra-auto-driven-skills
 ```
 
-For Codex, Kimi, or another skill runtime, link the skill directories into the directory your client reads.
+For a local checkout, preview the links first. Set `SKILL_DIR` to the directory
+your client reads. The example uses Codex. For a manual Claude Code installation,
+use `$HOME/.claude/skills`.
 
 ```bash
 git clone https://github.com/BBuf/AI-Infra-Auto-Driven-SKILLS.git
 cd AI-Infra-Auto-Driven-SKILLS
-SKILL_DIR=~/.claude/skills   # or ${CODEX_HOME:-~/.codex}/skills
-mkdir -p "$SKILL_DIR"
-for d in skills/*/ skills/model-optimization/*/; do
-  [ -f "$d/SKILL.md" ] && ln -sfn "$PWD/${d%/}" "$SKILL_DIR/$(basename "$d")"
-done
-ln -sfn "$PWD/model-pr-optimization-history" "$SKILL_DIR/model-pr-history-knowledge"
+SKILL_DIR="${CODEX_HOME:-$HOME/.codex}/skills"
+python3 tools/link_skills.py --dest "$SKILL_DIR"
+python3 tools/link_skills.py --dest "$SKILL_DIR" --apply
 ```
+
+Keep the checkout in place. A fast-forward update changes existing linked
+skills immediately. Run the helper again for new skills. It reads names from
+`SKILL.md`, including the nested Day-0 skill and `model-pr-history-knowledge`.
+It leaves matching links intact and lists conflicts before writing. If a real
+directory, file or different link already owns a name, compare it with the
+checkout and preserve local changes before resolving the conflict.
 
 ## Skills
 
@@ -59,7 +98,10 @@ and runtime contract. Per-model diffusion runs live in
 | [`vllm-prod-incident-triage`](skills/vllm-prod-incident-triage/) | Collect read-only vLLM / vLLM-MetaX endpoint, metrics, and `mx-smi` bundles, classify MACA/vLLM V1 failure signatures, and route to replay, profiling, or `msprobe` precision RCA. |
 | [`model-architecture-diagram`](skills/model-architecture-diagram/) | Return original public architecture diagrams for popular LLM, VLM, MoE, OCR, and diffusion families. |
 | [`sglang-explainer-video`](skills/sglang-explainer-video/) | Turn an SGLang PR number or a technical article into a Chinese explainer video that fully explains its algorithms and code (length follows the material), with edge-tts narration, word-synced bilingual captions, a cover designed for each video, and ending links to the source and the cookbook, rendered with HyperFrames. |
+| [`wechat-scroll-ocr`](skills/wechat-scroll-ocr/) | Export a named macOS WeChat group or reuse its local archive to create a Chinese technical PDF, monthly report, or annual review with repository guides and resource links. |
+| [`discussion-daily-digest`](skills/discussion-daily-digest/) | Turn one day of discussion into a searchable, anonymous Chinese PDF that explains the questions, findings, corrections, and open issues and links to the public resources shared that day. |
 | [`model-pr-history-knowledge`](model-pr-optimization-history/) | Look up a checkpoint's implementation history and read the reviewed upstream changes before planning an optimization. |
+| [`x-infra-digest`](skills/x-infra-digest/) | Sweep the X timeline every two days for infra, agent and LLM posts, and turn them into one high-resolution long image per language, pushed to two Lark groups from your own account. |
 | [`maca-platform-reference`](skills/maca-platform-reference/) | Work on MetaX/MACA (C500/C550) GPU hosts: probe a hardware manifest, apply MACA measurement discipline and incident playbooks, route kernels (MCTlass/mcTriton), and delegate to the MetaX SGLang/vLLM skill set. |
 | [`sglang-eager-op-inventory`](skills/sglang-eager-op-inventory/) | Capture eager-mode SGLang prefill/decode operator inventories, map kernels to Python source, scan env gates, and verify env-variable effects with A/B diffs on MACA/NVIDIA. |
 | [`vllm-eager-op-inventory`](skills/vllm-eager-op-inventory/) | Capture eager-mode vLLM + `vllm_metax` prefill/decode operator inventories, map `torch_maca` kernels to Python source, scan `VLLM_METAX_*`/`VLLM_*` env gates, and verify effects with A/B diffs. |
@@ -89,11 +131,13 @@ the inspected source revisions.
 
 ## Releases
 
-The default branch declares plugin version [0.12.0](.claude-plugin/plugin.json). The latest [tagged release](https://github.com/BBuf/AI-Infra-Auto-Driven-SKILLS/releases/latest) is v0.1.6.
+The plugin manifests on `main` declare 0.14.0. They include local archive
+reports and discussion digests. Use the checkout when you need the full
+catalog above. The latest tagged release has its own snapshot.
 
-**[v0.1.6](https://github.com/BBuf/AI-Infra-Auto-Driven-SKILLS/releases/tag/v0.1.6)**
-— [Release notes (中文)](release-notes/v0.1.6.md), covering the new explainer-video skill.
-Previous releases: [v0.1.5](release-notes/v0.1.5.md), [v0.1.0](release-notes/v0.1.0.md).
+**[v0.12.1](https://github.com/BBuf/AI-Infra-Auto-Driven-SKILLS/releases/tag/v0.12.1)** · [Release notes](release-notes/v0.12.1.md) · [Plugin manifest](.claude-plugin/plugin.json)
+
+Previous releases: [v0.1.6](release-notes/v0.1.6.md), [v0.1.5](release-notes/v0.1.5.md), [v0.1.0](release-notes/v0.1.0.md).
 
 ## Evidence Rules
 
