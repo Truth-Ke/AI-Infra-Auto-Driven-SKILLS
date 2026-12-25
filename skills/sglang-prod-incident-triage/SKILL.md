@@ -35,14 +35,22 @@ Version-sensitive live-server signals:
 This skill should work with more focused skills instead of re-implementing them:
 
 - `debug-cuda-crash` when replay plus coredump points to a CUDA crash path
-- `debug-distributed-hang` when the problem is clearly a TP/PP/DP/EP hang
+  (NVIDIA hosts). On MetaX/MACA there is no CUDA coredump path: use the
+  [MACA incident playbook](../maca-platform-reference/references/incident-playbook.md)
+  (queue-wedge smoke, restart detection, OOM classes) and the root
+  `trace-report` skill for kernel evidence.
+- `debug-distributed-hang` when the problem is clearly a TP/PP/DP/EP hang.
+  On MetaX the collective layer is MCCL: record the topology class from
+  `mx-smi topo -m` and run the single-node MCCL performance check before
+  deeper debugging.
 - `llm-torch-profiler-analysis` when the issue is already narrowed to a
   compute-side path
 
 Three examples are included:
 
 - TTFT spike with low queue time
-- replay-first CUDA crash flow
+- replay-first CUDA crash flow (NVIDIA; on MACA the analog is the queue-wedge
+  flow in the MACA incident playbook)
 - request-shaped distributed hang flow
 
 ## Output Contract
@@ -238,6 +246,14 @@ cuda-gdb "$(which python3)" \
   -ex "target cudacore /tmp/sglang_cuda_coredumps/cuda_coredump_<host>.<pid>.<ts>"
 ```
 
+On MetaX/MACA hosts this CUDA coredump path does not apply. Use the
+queue-wedge flow instead: stop launching, wait at least 60 s, run the 1-GPU
+MACA init smoke from the
+[MACA incident playbook](../maca-platform-reference/references/incident-playbook.md);
+if the smoke fails, the driver queue state is wedged and only a pod restart
+recovers (in-pod `mx-smi -r` fails when sysfs is read-only). Escalate with the
+launch log, the smoke output, and PID1/boot_id.
+
 For a replay-first crash example, read
 [references/case-studies.md](references/case-studies.md).
 
@@ -274,7 +290,10 @@ For a low-noise latency example, read
 
 If this looks like a collective stall, save the failing request, replay it on a
 clean target, collect the replay-time bundle and stacks, then switch to
-`debug-distributed-hang`.
+`debug-distributed-hang`. On MetaX, record the topology class
+(`mx-smi topo -m`: same-link `MX` vs node-crossing `NODE`) and run the
+single-node MCCL performance check first; a slow collective is often the
+whole story.
 
 For an example of that flow, read
 [references/case-studies.md](references/case-studies.md).
@@ -312,6 +331,7 @@ Switch tools once the fault class is clear:
 - `llm-torch-profiler-analysis` for kernel and overlap attribution
 - `debug-distributed-hang` for collective or rank-divergence hangs
 - `debug-cuda-crash` for CUDA crash reproduction and kernel API logging
+  (NVIDIA hosts; on MACA use the MACA incident playbook instead)
 
 Do not switch tools before collecting the first bundle unless the user already has
 decisive logs or dumps.
@@ -328,6 +348,9 @@ Load only what the current step needs:
   - request dump, crash dump, replay, trace, profiler step, bisect
 - [references/case-studies.md](references/case-studies.md)
   - compact examples for replay-first CUDA crash, latency, and distributed-hang triage
+- [../maca-platform-reference/references/incident-playbook.md](../maca-platform-reference/references/incident-playbook.md)
+  - MetaX/MACA failure modes: queue wedge, restart detection, OOM classes,
+    container lifecycle, liveness false signals
 
 ## Scripts
 
@@ -343,6 +366,10 @@ If a live bundle was collected, include its path.
 If replay, trace, or profiling was chosen, say why bundle plus dump were not enough.
 
 ## Current upstream debug controls — 2026-10-05
+
+The CUDA coredump controls in this section apply to NVIDIA hosts only. On
+MetaX/MACA, crash evidence is the launch log plus the 1-GPU MACA smoke plus
+pod identity (PID1/boot_id); see the MACA incident playbook.
 
 SGLang-repo companion skills now live under `.agents/skills/` (#40515):
 `debug-cuda-crash`, `debug-distributed-hang`, `generate-profile`, and

@@ -47,9 +47,14 @@ Use `--backend sglang` for SGLang-native `/generate` checks. Use
 `--backend sglang-oai` when comparing against vLLM or TensorRT-LLM through an
 OpenAI-compatible path.
 
-### vLLM
+### vLLM & vLLM-MetaX
 
 ```bash
+# On MetaX/MACA hosts, export MACA runtime libraries first:
+# export MACA_PATH=/opt/maca
+# export LD_LIBRARY_PATH=/opt/maca/lib:/opt/maca/lib64:/opt/maca/ompi/lib:${LD_LIBRARY_PATH:-}
+# export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+
 vllm serve <model> \
   --host 0.0.0.0 \
   --port 8000 \
@@ -64,11 +69,17 @@ vllm bench serve \
   --backend vllm \
   --base-url http://127.0.0.1:8000 \
   --model <model> \
+  --tokenizer <local-tokenizer-path> \
   --dataset-name random \
   --random-input-len 1024 \
   --random-output-len 256 \
   --num-prompts 80
 ```
+
+On MetaX/MACA (`vllm` + `vllm_metax` plugin):
+- Probe the target CLI with `scripts/scan_vllm_cli_help.py --vllm-bin <vllm>` before sweeping flags.
+- Record `vllm`, `vllm_metax`, `mcoplib`, `torch`, `USE_PRECOMPILED_KERNEL` (`1`=mcoplib, `0`=source), and any `VLLM_METAX_*` / `MACA_VLLM_*` env vars (unknown `VLLM_*` vars are flagged by `MacaPlatformBase.validate_environ()`).
+- Keep NVIDIA-only flags (CuTe-DSL, NVFP4 SM100, FlashInfer TRT-LLM AR fusion) out of MetaX candidate grids; use backends registered in `vllm_metax/v1/attention/registry.py`.
 
 ### TensorRT-LLM
 

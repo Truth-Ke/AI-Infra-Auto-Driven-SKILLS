@@ -271,3 +271,9 @@ and 4,096 tokens per request. A later NEXTN run on the same GPU answered
 prefix. Both prompts exceeded the 2,048-token indexer budget. The follow-up
 prefill logged 2,432 cached tokens and 19 new tokens. These measurements cover
 response correctness and prefix reuse for this pair. [QSA index allocation and accounting](https://github.com/sgl-project/sglang/blob/1e14b05c174142c087e2c88ffc2545c8e673112c/python/sglang/srt/mem_cache/qsa_kv_pool.py)
+
+## MetaX / MACA (`mx-smi` & `vllm_metax`)
+
+- `vllm` + `vllm_metax` emits standard vLLM V1 startup lines (`Free memory on device`, `Model loading took`, `Available KV cache memory`, `Graph capturing finished`, `GPU KV cache size`, `Maximum concurrency for ... tokens per request`), plus `Switching sleep_mode_backend from 'cumem' to 'macamem' for Maca platform`.
+- Device snapshots come from either `mx-smi --show-memory` (`--mx-smi-file`) or `maca-platform-reference/scripts/mx_smi_manifest.py` (`--mx-smi-manifest`).
+- `vram total` / `vram used` (or `hbm_*_bytes` in the manifest) is **device HBM** and feeds the HBM breakdown; `xtt total` / `xtt used` (`gpu_accessible_sysmem_*_bytes`) is **GPU-accessible host system memory** and is reported separately, never summed into HBM capacity.

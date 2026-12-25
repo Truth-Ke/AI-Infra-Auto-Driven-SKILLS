@@ -1,6 +1,6 @@
 ---
 name: llm-torch-profiler-analysis
-description: "Analyze existing Torch Profiler Chrome traces or capture from SGLang, vLLM, TensorRT-LLM and TokenSpeed servers. Return kernel attribution, overlap opportunities and fusion patterns; use for model dispatch, CUDA Graph gaps, stream contention or exposed kernel tails. Includes existing SGLang Omni traces."
+description: "Analyze existing Torch Profiler Chrome traces or capture from SGLang and vLLM servers, including MetaX/MACA (torch_maca) hosts. Return kernel attribution, overlap opportunities and fusion patterns; use for model dispatch, graph gaps, stream contention or exposed kernel tails. Includes existing SGLang Omni traces."
 ---
 
 # LLM Torch Profiler Analysis
@@ -20,6 +20,11 @@ the [overlap catalog](references/overlap-catalog.md) covers scheduling.
 Consult the model-history knowledge base when detailed PR evidence is needed.
 Source checks and historical captures are not fresh GPU validation.
 
+On MetaX/MACA targets, read the [platform facts](../maca-platform-reference/references/platform-facts.md)
+and [kernel routing](../maca-platform-reference/references/kernel-routing.md)
+first: there is no NCU, activity names and kernel families differ from the
+NVIDIA catalogs, and missing counters are recorded as not measured.
+
 ## Choose the evidence
 
 | Mode | Evidence and limits |
@@ -27,6 +32,7 @@ Source checks and historical captures are not fresh GPU validation.
 | Existing trace | All four frameworks; SGLang Omni Python roots are also recognized. Use Chrome JSON or gzip with GPU events. A generic trace may need `--framework` explicitly. |
 | Single live capture | Use a shared server/client output directory and a supported HTTP profiler. Save actual launch arguments and package revisions. |
 | Mapping + formal | Eager/graph-off trace supplies call-site context; warmed graph trace supplies timing. Match signatures, shapes and stage before transferring attribution. Never transfer eager timing to the formal run. |
+| MetaX/MACA capture | Torch profiler through `torch_maca`; runtime-level evidence from mcTracer/CycleTrace/mcProfiler where installed. Capture a real trace before writing a parser: event names and schemas differ across releases. There is no NCU; record counters as `not measured` rather than inferring them. |
 
 For a diffusion workload, record whether it uses the framework's native backend
 or a Diffusers fallback. A fallback trace can be analyzed, but does not establish
@@ -64,9 +70,10 @@ both mapping and formal traces. [SGLang ProfileMerger](https://github.com/sgl-pr
 
 Kineto traces containing SGLang's `sglang.vlm.*` user ranges can identify the
 framework even without Python stacks or an accompanying server-args file.
-On B300 Qwen4-35B-A3B-FP8 eager traces, distinguish HC combine, grouped Gemma
-norm, MoE router, GDN and paged attention in the kernel table. The grouped
-norm also occurs inside PLE. See the [Qwen4 layer boundaries](../llm-pipeline-analysis/SKILL.md#layer-type-classification).
+On MetaX C500/C550 eager traces, separate combine, norm, router, linear-attention
+and paged-attention kernels by the names the host actually emits — probe the
+installed stack first, because kernel families and library builds differ from
+NVIDIA captures. See the [Qwen4 layer boundaries](../llm-pipeline-analysis/SKILL.md#layer-type-classification).
 
 For rank skew or collective waits, analyze each worker file separately. For an
 SGLang merged file, pass its path explicitly with e.g. `--pid-substring '[TP01-EP00]'`.
@@ -79,11 +86,17 @@ for sharing, not replacement evidence. Use
 L0/L1 guides and synthetic display lanes, or
 [llm-pipeline-analysis](../llm-pipeline-analysis/SKILL.md) for layer intervals.
 
-The vLLM Docker host runner writes logs, traces and the post-capture response
-probe to `--run-dir` on the launching host. Each probe must return nonempty text
-for the command to succeed. The saved JSON records request errors, sample text
-and wall-clock latency. Verify output token IDs or task answers separately
-before using a serving configuration in a correctness comparison.
+The vLLM host runner (`scripts/run_vllm_torch_profile_host.sh`) writes logs,
+traces and the post-capture response probe to `--run-dir` on the launching
+host. It supports `--platform auto|nvidia|maca` (auto-detecting `mx-smi` for
+MetaX Docker device flags) and `--native-python <path>` for running directly
+inside an existing MetaX container. For eager-mode operator-to-source mapping
+and `VLLM_METAX_*` env-gate verification on MACA, use
+[vllm-eager-op-inventory](../vllm-eager-op-inventory/SKILL.md). Each probe must
+return nonempty text for the command to succeed. The saved JSON records request
+errors, sample text and wall-clock latency. Verify output token IDs or task
+answers separately before using a serving configuration in a correctness
+comparison.
 
 ## Capture against a running server
 
@@ -147,16 +160,12 @@ iteration controls differ:
   2026-09-21; older images need separate launches for prefill and decode.
   Keep CPU in `torch_profiler_activities` for source attribution and step
   annotations; CUDA-only activities omit both Python stacks and annotations.
-- **TensorRT-LLM:** the inspected PyTorch server accepts runtime start with
-  `output_dir` and `activities`; the helper sends both and stops after probes.
-  Native traces are uniquely named per request and rank. There is no need for
-  the retired `py_executor.py` rank0-only patch or host-specific matrix runner.
-  The shared `ProfileController` in `_torch/pyexecutor/profiling.py` runs Kineto
-  on the executor thread with shapes and module information. Python stacks are
-  disabled. Multiple environment-defined windows add `-iterations-<start>-<stop>`
-  to the ranked trace name. Report unresolved Python attribution, or make a separate,
-  recorded mapping build against that installed file. Older images without
-  HTTP support must use their documented capture method plus `--input`.
+- **MetaX/MACA:** capture through the serving stack's profiler control endpoint
+  or the framework's native profile directory with `torch_maca`; verify which
+  activities, event names and output schema the installed build emits before
+  parsing. Runtime-level evidence (mcTracer/CycleTrace/mcProfiler) comes from
+  the delegated `trace-report` skill where installed; there is no CUPTI/NCU.
+  Missing counters are recorded as `not measured`, never as zero.
 - **TokenSpeed:** the helper sends `output_dir`, CPU/GPU activities,
   `with_stack=true`, `record_shapes=false`, and a stage-qualified `profile_id`.
   Current servers expose start/stop; verify the deployed image. Proton's
@@ -189,11 +198,13 @@ than analyzing every historical run under a shared root. Concurrent profiling
 sessions still need separate output directories.
 
 Native alternatives include SGLang graph-capture traces under
-`graph_capture_profile/`, `MEM` snapshots, and `CUDA_PROFILER` with nsys;
-vLLM CUDA/NVTX and Proton Chrome export (the old `capture_torch_profiler`
+`graph_capture_profile/`, `MEM` snapshots, and the runtime profiler where
+installed (mcTracer/CycleTrace/mcProfiler on MetaX; `CUDA_PROFILER`/nsys on
+NVIDIA); vLLM NVTX and Proton Chrome export (the old `capture_torch_profiler`
 option is deprecated and has no effect);
-TRT-LLM `TLLM_PROFILE_START_STOP`/`TLLM_TORCH_PROFILE_TRACE`; and TokenSpeed
-VizTracer/Proton plus `tokenspeed merge-traces`. Graph-capture and VizTracer
+TensorRT-LLM's `TLLM_PROFILE_START_STOP`/`TLLM_TORCH_PROFILE_TRACE` is
+NVIDIA-only; and TokenSpeed VizTracer/Proton plus `tokenspeed merge-traces`.
+Graph-capture and VizTracer
 artifacts are excluded from default runtime-trace discovery. Pass a file
 explicitly when intentionally studying one of these artifacts. Native Hatchet,
 MEM and expert-load outputs require their own readers.
@@ -228,8 +239,10 @@ MEM and expert-load outputs require their own readers.
    residual rewrite or row selection. V4.1 Engram/late-layer selection are
    concrete examples; fewer launches do not prove equivalent semantics.
 7. Time changes without profiling; run kernel correctness and actual-model
-   accuracy on the candidate path. NCU replay/resource metrics help explain a
-   kernel but can perturb or serialize the multi-stream behavior being studied.
+   accuracy on the candidate path. NVIDIA NCU replay/resource metrics help
+   explain a kernel but can perturb or serialize the multi-stream behavior
+   being studied. MetaX has no NCU: use the runtime profiler where installed
+   and record missing counters as `not measured`.
 
 For source mapping, prefer model/layer frames over dispatch/runtime wrappers.
 Retain unknown locations as unknown. Kernel names and eager similarities are
@@ -247,6 +260,10 @@ needed. Verify emitted phases and filenames against the deployed server.
 Load only relevant references:
 
 - [source-map.md](references/source-map.md): immutable profiler and worker paths.
+- [../maca-platform-reference/references/platform-facts.md](../maca-platform-reference/references/platform-facts.md):
+  MetaX/MACA profiling sources, activity categories and the no-NCU evidence rule.
+- [../maca-platform-reference/references/kernel-routing.md](../maca-platform-reference/references/kernel-routing.md):
+  MCTlass/mcTriton routing and MACA kernel families.
 - [heuristics.md](references/heuristics.md): attribution and overlap labels,
   dispatch, numerical contracts, validation and their limitations.
 - [vllm-torch-compile-fusions.md](references/vllm-torch-compile-fusions.md):

@@ -9,8 +9,13 @@ description: "Parse SGLang/vLLM startup logs to explain GPU memory use and reque
 
 Use this when a serving log has enough memory lines to explain where GPU HBM
 went. The analyzer reads SGLang/vLLM startup logs, extracts weight load, KV
-pool, CUDA graph, framework overhead, and token-capacity lines, then estimates
+pool, graph-capture, framework overhead, and token-capacity lines, then estimates
 concurrent requests for common token lengths.
+
+On MetaX/MACA hosts, read the [platform facts](../maca-platform-reference/references/platform-facts.md)
+first: `mx-smi --show-memory` reports two pools — `vram_*` is device HBM,
+`xtt_*` is GPU-accessible host system memory. Report them separately and never
+add them into one capacity number.
 
 For DeepSeek-V4.1, read the
 [KV layout and page-allocation contract](../llm-torch-profiler-analysis/references/fuse-overlap-catalog.md#paged-kv-storage-contract)
@@ -31,7 +36,7 @@ Before running analysis, collect or verify these inputs:
 |---|---|---|---|
 | Log file path | Primary input; all memory data comes from here | Ask user for the serving startup log | — (required) |
 | GPU type | Determines total HBM for decomposition validation | Ask user or infer from log | Auto-detected from log if possible |
-| nvidia-smi output | Provides per-rank actual memory for cross-validation | Capture with `nvidia-smi --query-gpu=index,memory.used,memory.free --format=csv,noheader > smi.txt` | — (optional, but recommended) |
+| GPU memory snapshot | Provides per-rank actual memory for cross-validation | NVIDIA: `nvidia-smi --query-gpu=index,memory.used,memory.free --format=csv,noheader`. MetaX: `mx-smi --show-memory` or the maca skill's `scripts/mx_smi_manifest.py` | — (optional, but recommended) |
 | Model config.json | Enables theoretical KV cache byte calculation and replication factor analysis | Ask user for the model's config.json path | — (optional, log data used instead) |
 | Request token length | Determines concurrency estimate denominator | Ask user | 4096, 6144, 8192 |
 
@@ -69,21 +74,37 @@ Current vLLM V1 logs instead expose:
 
 If the log is from a running instance, capture it by redirecting stdout/stderr to a file at launch time.
 
-### Step 2: Optionally capture nvidia-smi data
+### Step 2: Optionally capture a GPU memory snapshot
 
 For per-rank memory comparison:
 
 ```bash
+# NVIDIA hosts
 docker exec <container> nvidia-smi --query-gpu=index,memory.used,memory.free --format=csv,noheader > smi.txt
+# MetaX hosts: the manifest separates HBM (vram_*) from GPU-accessible sysmem (xtt_*)
+python3 ../maca-platform-reference/scripts/mx_smi_manifest.py > manifest.json
 ```
+
+The analyzer accepts `--nvidia-smi-file` (NVIDIA CSV), `--mx-smi-manifest`
+(JSON from `maca-platform-reference/scripts/mx_smi_manifest.py`), or
+`--mx-smi-file` (raw `mx-smi --show-memory` output). On MetaX, HBM (`vram_*`)
+is used for per-rank totals and capacity math while `xtt_*` (GPU-accessible
+host system memory) is reported in a separate column and never added to HBM.
 
 ### Step 3: Run the analyzer
 
 ```bash
+# NVIDIA
 python3 skills/llm-serving-capacity-planner/scripts/capacity_analyzer.py \
   --log-file /path/to/sglang.log \
   --nvidia-smi-file /path/to/smi.txt \
   --gpu h200 \
+  --config-json /path/to/config.json
+
+# MetaX/MACA (vLLM-MetaX or SGLang)
+python3 skills/llm-serving-capacity-planner/scripts/capacity_analyzer.py \
+  --log-file /path/to/vllm_metax.log \
+  --mx-smi-manifest /path/to/manifest.json \
   --config-json /path/to/config.json
 ```
 
@@ -99,8 +120,8 @@ python3 skills/llm-serving-capacity-planner/scripts/capacity_analyzer.py \
 
 The analyzer prints:
 
-1. **Memory breakdown table**: each category (weights, KV pool, CUDA graph, framework, other) with GiB, MiB, percentage, and derivation
-2. **Per-rank comparison**: nvidia-smi data across all TP ranks
+1. **Memory breakdown table**: each category (weights, KV pool, graph capture, framework, other) with GiB, MiB, percentage, and derivation
+2. **Per-rank comparison**: GPU memory snapshot across all TP ranks (nvidia-smi or the mx-smi manifest; HBM and GPU-accessible sysmem reported separately)
 3. **KV pool detail**: pool configuration, KV dtype, replication factor, per-token byte calculation
 4. **Concurrency estimate**: max concurrent requests for different token lengths
 5. **Tuning notes**: configuration changes that may increase capacity
@@ -193,7 +214,7 @@ Include:
 
 1. **Serving configuration**: model, GPU, TP/PP/EP, mem-fraction-static, kv-cache-dtype
 2. **Memory breakdown table**: category / GiB / MiB / percentage / derivation source
-3. **Per-rank nvidia-smi comparison**: used and free memory per TP rank
+3. **Per-rank GPU memory comparison**: used and free memory per TP rank (nvidia-smi or mx-smi; on MetaX keep HBM and GPU-accessible sysmem separate)
 4. **KV pool detail**: pool size, bytes_per_full_token, KV dtype, replication factor, theoretical per-token KV calculation (when config.json provided)
 5. **Concurrency estimate table**: request token length / token-limit / request-limit / max concurrent
 6. **Tuning notes** based on free memory and configuration
@@ -214,22 +235,25 @@ weight footprint.
 |---|---|---|
 | Framework-specific checkpoints | SGLang and vLLM expose different memory checkpoints, so some fields are not comparable one-to-one | Report unknown fields and compare only shared, explicit evidence |
 | SWA compression models | Per-token KV bytes cannot be independently calculated from model config for CSA/HCA attention — the framework's internal SWA window parameters are needed | Use `bytes_per_full_token` from the log directly |
-| DeepGEMM JIT memory | The analyzer categorizes DeepGEMM JIT compilation memory as "other" because it is not explicitly reported in the log | Compare with nvidia-smi total for accurate accounting |
+| DeepGEMM JIT memory | The analyzer categorizes DeepGEMM JIT compilation memory as "other" because it is not explicitly reported in the log | Compare with the measured device-memory total (nvidia-smi or mx-smi) for accurate accounting |
 | PP (Pipeline Parallelism) | Memory decomposition is per-rank; PP configurations may have uneven memory across stages | Select the full worker coordinates or separate logs by stage before calculating a breakdown |
 | MoE expert buffer | Some frameworks allocate additional buffers for expert routing that are not separately reported | Included in "model weights" or "other" depending on when allocated |
 
 ## References
 
 - `references/log-patterns.md`: log line patterns and their semantics for memory analysis.
-- `references/gpu-specs.json`: GPU HBM specifications for `h20`, `h100`, `h200`, and `b200` aliases.
+- `references/gpu-specs.json`: vendor HBM maxima by alias. MetaX entries are recorded only when a measured or official value is available; probe the host with the maca skill's manifest instead of inferring from a model name.
 - `scripts/capacity_analyzer.py`: the core analysis script.
 
 ## Memory capacity sources
 
 The bundled hardware table records vendor GB maxima, not usable GiB. Prefer
-`nvidia-smi` used+free or vLLM's logged total. B200 retains the DGX 180GB SKU;
+the measured used+free totals: `nvidia-smi` on NVIDIA, `mx-smi --show-memory`
+on MetaX (`vram_*` is HBM; `xtt_*` is GPU-accessible host memory and is not
+part of the HBM budget). B200 retains the DGX 180GB SKU;
 other Blackwell SKUs may differ. DGX Spark's 128GB is unified system memory,
 not dedicated HBM. L20 is the official 48GB SKU; do not infer a capacity for
 `l20n` from the name. GB200 records the physical 192GB package maximum; its deployed SKU and
-custom SKUs require measured totals. Official
+custom SKUs require measured totals. MetaX C500/C550 values are resolved by
+probing the host, not by name inference. Official
 source URLs are stored with each newly added hardware entry.

@@ -32,6 +32,7 @@ CATEGORY_PATTERNS: List[Tuple[str, Tuple[str, ...]]] = [
         (
             "_hc_mix_",
             "_hc_combine",
+            "_hc_silu",
             "::hc_combine_kernel<",
             "mhc_post",
             "mhc_pre",
@@ -46,6 +47,7 @@ CATEGORY_PATTERNS: List[Tuple[str, Tuple[str, ...]]] = [
         (
             "gdn",
             "gated_delta",
+            "chunk_fwd_kernel",
             "mamba",
             "selective_scan",
             "ssd",
@@ -59,6 +61,11 @@ CATEGORY_PATTERNS: List[Tuple[str, Tuple[str, ...]]] = [
             "flash_attn",
             "flashattention",
             "flash_attention",
+            "flash_fwd_splitkv",
+            "mcflash",
+            "maca_flash",
+            "_qsa_",
+            "paged_gqa",
             "fmha",
             "attention",
             "mla",
@@ -70,6 +77,8 @@ CATEGORY_PATTERNS: List[Tuple[str, Tuple[str, ...]]] = [
         "moe",
         (
             "fused_moe",
+            "_moe_c::",
+            "mctlass_moe",
             "grouped_mm",
             "groupgemm",
             "group_gemm",
@@ -83,8 +92,15 @@ CATEGORY_PATTERNS: List[Tuple[str, Tuple[str, ...]]] = [
         (
             "gemm",
             "gemv",
+            "gemvt",
+            "b16gemvt",
+            "hgemm",
+            "bgemm",
             "matmul",
             "cublas",
+            "mcblas",
+            "mctlass",
+            "macagemm",
             "wgmma",
             "mma",
             "bmm",
@@ -141,6 +157,9 @@ CATEGORY_PATTERNS: List[Tuple[str, Tuple[str, ...]]] = [
 
 COMMUNICATION_STRONG_KEYWORDS = (
     "nccl",
+    "mccl",
+    "maca_allreduce",
+    "maca_reduce",
     "allreduce",
     "all_reduce",
     "reduce_scatter",
@@ -173,11 +192,25 @@ MEMORY_WEAK_KEYWORDS = (
 
 COMPUTE_HINT_KEYWORDS = (
     "_sparse_gqa_chunk_prefill",
+    "_qsa_",
+    "paged_gqa",
+    "gdn",
+    "gated_delta",
+    "chunk_fwd_kernel",
+    "mamba",
+    "conv",
     "gemm",
     "gemv",
+    "gemvt",
+    "b16gemvt",
+    "hgemm",
+    "bgemm",
     "matmul",
     "cublas",
+    "mcblas",
     "cutlass",
+    "mctlass",
+    "macagemm",
     "wgmma",
     "mma",
     "bmm",
@@ -187,6 +220,10 @@ COMPUTE_HINT_KEYWORDS = (
     "flash_attn",
     "flashattention",
     "flash_attention",
+    "flash_fwd_splitkv",
+    "splitkv_combine",
+    "mcflash",
+    "maca_flash",
     "grouped_mm",
     "groupgemm",
     "moe",
@@ -1422,8 +1459,12 @@ def source_location_priority(location: str) -> int:
         return 300 - penalty
     if text.startswith("sglang/"):
         return 290 - penalty
+    if text.startswith("vllm_metax/"):
+        return 292 - penalty
     if text.startswith("vllm/"):
         return 285 - penalty
+    if text.startswith("mcoplib/"):
+        return 275 - penalty
     if text.startswith("python/tokenspeed/") or text.startswith("tokenspeed/"):
         return 283 - penalty
     if text.startswith("tensorrt_llm/"):
@@ -1513,8 +1554,12 @@ def frame_priority(frame_name: str) -> int:
         return 300 - penalty
     if normalized_text.startswith("sglang/"):
         return 290 - penalty
+    if normalized_text.startswith("vllm_metax/"):
+        return 292 - penalty
     if normalized_text.startswith("vllm/"):
         return 285 - penalty
+    if normalized_text.startswith("mcoplib/"):
+        return 275 - penalty
     if normalized_text.startswith("python/tokenspeed/") or normalized_text.startswith(
         "tokenspeed/"
     ):
@@ -1602,7 +1647,7 @@ def format_ms(value_us: float) -> str:
 def _is_cuda_launch_event_cached(name: str, cat: str) -> bool:
     lowered_name = normalize_text(name).lower()
     lowered_cat = normalize_text(cat).lower()
-    if lowered_cat not in {"cuda_runtime", "cuda_driver"}:
+    if lowered_cat not in {"cuda_runtime", "cuda_driver", "hip_runtime", "hip_driver", "maca_runtime", "maca_driver"}:
         return False
     return "launch" in lowered_name
 

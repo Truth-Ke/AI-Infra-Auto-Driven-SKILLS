@@ -1,6 +1,6 @@
 {
   "name": "ai-infra-auto-driven-skills",
-  "description": "Agent-ready LLM serving, SGLang model Day-0 support, profiling, capacity, incident triage, architecture, PR-history, and explainer-video skills.",
+  "description": "Agent-ready LLM serving, SGLang and vLLM-MetaX model support, profiling, eager op inventory, capacity, incident triage, architecture, PR-history, and explainer-video skills.",
   "owner": {
     "name": "BBuf",
     "url": "https://github.com/BBuf"
@@ -9,10 +9,10 @@
     {
       "name": "ai-infra-auto-driven-skills",
       "source": "./",
-      "description": "LLM serving benchmarks, SGLang model Day-0 support, profiling, code review, prod incident triage, PR-history dossiers, and SGLang explainer videos.",
+      "description": "LLM serving benchmarks, SGLang and vLLM-MetaX model support, profiling, eager op inventory, capacity planning, prod incident triage, PR-history dossiers, and explainer videos.",
       "version": "0.12.0",
       "category": "ai-infra",
-      "tags": ["sglang", "day0", "vllm", "tensorrt-llm", "benchmarks", "profiler", "kernel", "moe", "llm-serving", "video"]
+      "tags": ["sglang", "day0", "vllm", "vllm-metax", "metax", "maca", "tensorrt-llm", "benchmarks", "profiler", "kernel", "moe", "llm-serving", "video"]
     }
   ]
 }

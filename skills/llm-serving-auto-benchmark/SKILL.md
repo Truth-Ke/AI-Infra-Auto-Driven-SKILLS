@@ -1,6 +1,6 @@
 ---
 name: llm-serving-auto-benchmark
-description: Framework-independent LLM serving benchmark skill for comparing SGLang, vLLM, TensorRT-LLM, TokenSpeed, or another serving framework. Use when a user wants to find the best deployment command for one model across multiple serving frameworks under the same workload, GPU budget, and latency SLA.
+description: Framework-independent LLM serving benchmark skill for comparing SGLang, vLLM, or another serving framework, including MetaX/MACA hosts. Use when a user wants to find the best deployment command for one model across serving frameworks under the same workload, GPU budget, and latency SLA.
 ---
 
 # LLM Serving Auto Benchmark
@@ -9,6 +9,13 @@ description: Framework-independent LLM serving benchmark skill for comparing SGL
 
 Use this skill to compare LLM serving frameworks such as SGLang, vLLM,
 TensorRT-LLM, and TokenSpeed for the same model and workload.
+
+On MetaX/MACA hosts the default framework set is SGLang (the deployed stack)
+and vLLM; other frameworks only when the target image actually provides them.
+TensorRT-LLM is NVIDIA-only and is not part of the MetaX set. For MACA
+measurement rules, read the [MACA measurement discipline](../maca-platform-reference/references/measurement-discipline.md)
+before running arms; a throughput number with an unknown A/A band is not a
+benchmark result.
 
 Use a config-driven workflow:
 
@@ -53,12 +60,17 @@ Prefer native tooling when it gives better coverage:
   sglang.launch_server` remains accepted. Prefer `python -m sglang.benchmark.serving`
 - vLLM: `vllm bench sweep serve` for server-parameter sweeps, otherwise
   `vllm serve` plus `vllm bench serve`
-- TensorRT-LLM: `trtllm-serve` for the OpenAI-compatible server plus the
+- TensorRT-LLM (NVIDIA-only): `trtllm-serve` for the OpenAI-compatible server plus the
   TensorRT-LLM serving benchmark client or a common OpenAI-compatible benchmark
-  client
+  client. Not part of the MetaX framework set.
 - TokenSpeed: `tokenspeed serve` for the OpenAI-compatible server plus
   `vllm bench serve --backend openai-chat` or the same OpenAI-compatible benchmark client used
   for the other frameworks
+- MetaX/MACA: use the deployed SGLang `python -m sglang.benchmark.serving`
+  with a pinned local tokenizer and offline HF environment
+  (`HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1`), or `vllm bench serve` for a
+  vLLM-on-MACA image. Check devices with `mx-smi` and collect the hardware
+  manifest from the maca skill before launching anything.
 
 TensorRT-LLM has one hard scope rule in this skill: the current server is PyTorch-only; older images must select pytorch. Do not search TensorRT-LLM backend
 choice. If a request, config, or candidate asks for `trt`, an engine backend, or
@@ -103,6 +115,9 @@ available, and nothing more:
 - a local GPU host with Docker/Podman and the target framework images pulled;
 - a remote GPU host reached via `ssh <host>` with the framework images already
   running in a container there;
+- a MetaX/MACA GPU host where `mx-smi` reports the devices and the framework
+  runs inside a container; collect the hardware manifest with the maca skill's
+  `scripts/mx_smi_manifest.py` and record it with the results;
 - a CI runner that can exec into a pre-built image for each framework.
 
 Do not assume a specific operator host name inside this skill's own workflow.
@@ -120,6 +135,11 @@ vLLM/TRT-LLM/TokenSpeed CLIs were environment gaps. Those runs are not current
 cross-framework speed or accuracy results. The September source refresh ran
 offline tooling, not a new GPU matrix.
 
+On MetaX/MACA targets, do not reuse NVIDIA smoke evidence: probe the stack
+(`mx-smi --show-version`, `pip list` filtered for maca/torch/sglang/mcoplib/
+mctlass/triton) and record it in the version manifest. The same rule applies:
+a result is scoped to the recorded stack, model, workload and hardware.
+
 ## Skill Scope
 
 This skill is a playbook plus a config+validator toolchain, not a turn-key
@@ -131,6 +151,9 @@ The `scripts/` directory provides these tools:
 - `validate_cookbook_configs.py`: load cookbook YAML, render bounded candidate
   server commands, and check flag names against captured `--help` snapshots
   without launching servers.
+- `scan_vllm_cli_help.py`: capture and parse `vllm serve --help=all` and
+  `vllm bench serve --help=all` into structured capability JSON and validate
+  candidate vLLM / vLLM-MetaX CLI flags before allocating GPUs.
 - `inspect_sglang_recipes.py`: read native launch cells from an SGLang Git revision by model, hardware, GPU count, and cookbook selectors. Use the returned upstream URL, environment, command, and verification status to plan a run.
 - `normalize_serving_result.py`: convert one SGLang or vLLM generation-client
   result into a normalized row, preserving the server and workload metadata.
@@ -182,6 +205,11 @@ falling back to its generic prefill `4090->1` and decode `1->2048` defaults.
 - Match attention/GEMM backend support to the GPU architecture and dtype.
   “Blackwell” includes different SM targets; B200/GB300/RTX 5090 are not one
   interchangeable backend contract. Verify support in the installed code.
+- On MetaX/MACA, record the provenance five-tuple from the maca skill
+  (hostname, PID1/boot_id, MACA/driver, torch, framework) plus the mcoplib/
+  mctlass/mcTriton builds, and verify the attention/GEMM backend names the
+  installed stack actually supports. Do not carry a FA3/Blackwell backend
+  choice across; probe and record.
 - vLLM DBO depends on a supported all-to-all backend. Compile fusion depends
   on platform, graph partition and dtype guards. Confirm dispatch using the
   [fusion reference](../llm-torch-profiler-analysis/references/vllm-torch-compile-fusions.md).
@@ -214,8 +242,9 @@ Use these rules throughout the benchmark:
 - Run every framework on the same GPU type, GPU count, model weights, tokenizer,
   precision, quantization policy, prompt distribution, output length target, and
   sampling settings.
-- Record framework version, git commit, container image, CUDA/NCCL versions, GPU
-  driver, visible GPU ids, launch command, and benchmark command.
+- Record framework version, git commit, container image, CUDA/NCCL versions on
+  NVIDIA or MACA/MCCL versions on MetaX, GPU driver, visible GPU ids, launch
+  command, and benchmark command.
 - Warm the server before measuring. Restart or clear state between candidate
   configurations when cache effects would bias the comparison.
 - Compare steady-state fixed-QPS runs separately from burst throughput runs.
@@ -270,10 +299,23 @@ least 5 requests, then save the launch command, benchmark command, server log,
 and benchmark output.
 
 Before any GPU-backed smoke run, check the requested GPU ids directly with
-`nvidia-smi`. If a requested GPU is already in use, stop and record that fact.
-Do not silently borrow a different GPU count for a performance comparison. It is
+`nvidia-smi` (NVIDIA) or `mx-smi` (MetaX). If a requested GPU is already in use,
+stop and record that fact. Do not silently borrow a different GPU count for a
+performance comparison. It is
 fine to run a smaller one-GPU smoke only when the result is clearly labeled as a
 flow check rather than a fair throughput comparison.
+
+On MetaX/MACA, add these preflight gates before a real run:
+
+- the 1-GPU MACA init smoke from the
+  [MACA incident playbook](../maca-platform-reference/references/incident-playbook.md)
+  (a queue wedge must be caught before an 8-rank start);
+- memory/NUMA preflight: `free -g`, cgroup limit/current, per-node free memory
+  — abort an arm when the pre-declared floor/ceiling is crossed;
+- a pinned local tokenizer and `HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1` on the
+  client; never let the client resolve a tokenizer from the served model name;
+- one service start at a time; the coordinator owns start/stop and the GPUs are
+  parked between arms.
 
 If the target environment runs through containers, follow
 [references/container-runbook.md](references/container-runbook.md) and save image
@@ -448,60 +490,57 @@ candidate can fail at startup if the required all2all backend is not available.
 Verify `long_prefill_token_threshold` on the concrete `vllm serve --help=all`
 surface before adding it to a search.
 
-### 6. Tune TensorRT-LLM
+### 6. Measure on MetaX/MACA
 
-Use `trtllm-serve serve` as the server entrypoint when the target environment
-supports it:
+TensorRT-LLM is NVIDIA-only; on MetaX/MACA the framework set is SGLang and
+vLLM. Use this section instead of a TensorRT-LLM tuning pass when the target
+is MACA. The full rules live in the
+[MACA measurement discipline](../maca-platform-reference/references/measurement-discipline.md).
 
-```bash
-trtllm-serve serve <model> \
-  --tp_size <tp> \
-  --pp_size <pp> \
-  --kv_cache_free_gpu_memory_fraction 0.75 \
-  --host 0.0.0.0 \
-  --port 8000
-```
+Arm design:
 
-Then benchmark the OpenAI-compatible endpoint with the TensorRT-LLM serving
-benchmark client or with the same OpenAI-compatible client used for the other
-frameworks.
+- one fresh service start per arm; one discarded warmup round running the
+  exact workload, then at least three measured rounds;
+- OFF → ON → OFF; the OFF repeats form the A/A band; keep an adjacent OFF
+  anchor for every ON arm;
+- leave a fixed cooldown between rounds (and after any cache flush) so the
+  previous round's background writes do not overlap the next window.
 
-In the historical TensorRT-LLM 1.0.0 validation image,
-`benchmark_serving --dataset-name random` sampled from ShareGPT unless either
-`--download-path` or `--random-ids` was passed. For a fast synthetic smoke test,
-pass `--random-ids`, then confirm the behavior on the target TensorRT-LLM image.
+Probe choice:
 
-TensorRT-LLM flag names are especially version-sensitive. Historically, in the validated
-TensorRT-LLM 1.0.0 image, the KV-cache memory flag accepted by
-`trtllm-serve serve` was `--kv_cache_free_gpu_memory_fraction`, not
-`--free_gpu_memory_fraction`. Current mainline was rechecked at
-`bb367fc8c1adf6e2c28c88cb1a8b46e1742a9d60` on 2026-10-05. Always verify flags
-with `trtllm-serve serve --help` before running a search on any GPU target.
+- primary for prefill-side changes: short single-request TTFT at a fixed
+  length (long-context single request, concurrency 1) and concurrency-1 TTFT
+  at the production prompt length;
+- high-concurrency throughput is comparability only: its round-to-round
+  spread can exceed 10% and cannot resolve a 0.5% effect;
+- decode regression guard: median TPOT at concurrency 1.
 
-TensorRT-LLM backend policy for this skill:
+Pass rule: the ON effect must be at least 0.5% and clearly outside the A/A
+band, with activation proven and evidence complete. Otherwise record
+`negative` (below the gate) or `unmeasurable` (band wider than the effect)
+and leave the candidate off.
 
-- launch the PyTorch-only current server without its deprecated backend option
-- use `backend: pytorch` only as an older-image compatibility setting
-- do not add `backend` to `search_space`
-- reject `trt`, engine-backed serving, or any other non-PyTorch TensorRT-LLM
-  server backend as unsupported for this skill
+Gates before a run:
 
-Version-sensitive TensorRT-LLM knob families to verify:
+- memory/NUMA preflight and a 1-GPU MACA init smoke; a queue wedge is caught
+  in seconds, not at rank 0 of an 8-rank start;
+- activation proof for any candidate: env visible on the service child,
+  candidate module loaded, first-hit counters, and a post-timing dispatch
+  count; an arm without proof is invalid;
+- for long-context activation use ONE request at the target length,
+  concurrency 1; never burst many long requests on a shared host.
 
-- `tp_size`, `pp_size`, and `ep_size`
-- max batch size, max sequence length, max number of tokens, and KV-cache budget
-- inflight batching and scheduler options
-- extra LLM API options YAML used by `trtllm-serve` with the PyTorch backend
+Record per round: cgroup current/max, free memory, per-node free memory,
+clocks, load, JIT-compile count, and the server-side `#new-token` shapes.
+Build activation guards from those server shapes, not from the client's
+requested token counts.
 
-The `trtllm-serve serve` CLI exposes fewer direct runtime knobs than SGLang or
-vLLM. Use direct flags when they exist, then use `--extra_llm_api_options` for
-PyTorch-backend settings that are not top-level CLI flags. Keep unsupported
-backend or engine requests in the failure table instead of translating them.
-
-Keep `kv_cache_free_gpu_memory_fraction` in the baseline for the default pass.
-Search `max_batch_size`, `max_num_tokens`, `max_seq_len`, and validated
-PyTorch-backend config options first. The server backend remains fixed to
-`pytorch`.
+Delegate the load generation and the sweep to `bench-sweep-run` /
+`vllm-serving-benchmark` / `sglang-serving-benchmark`; delegate accuracy to
+`accuracy-test-run`. Before running a vLLM-MetaX sweep, scan the installed CLI
+with `scripts/scan_vllm_cli_help.py` and record `vllm`, `vllm_metax`,
+`mcoplib`, `USE_PRECOMPILED_KERNEL`, and any `VLLM_METAX_*` / `MACA_VLLM_*`
+environment overrides in the run header. Do not re-implement the harness here.
 
 ### 7. Tune TokenSpeed
 
@@ -634,5 +673,9 @@ you need command templates, source links, or knob-family mappings. Use
 [references/example-plan.yaml](references/example-plan.yaml) as the starting
 point for a full cross-framework run plan.
 
-For phase-specific CUDA graph flags, client entry points and image-specific
+For phase-specific graph flags, client entry points and image-specific
 launch options, use the [serving CLI reference](references/framework-reference.md#serving-cli-compatibility).
+
+On MetaX/MACA, include the hardware manifest path and the provenance
+five-tuple in the report header, and state which probe produced the verdict
+and what the A/A band was.

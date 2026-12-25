@@ -4,7 +4,7 @@
 
 **Benchmark LLM serving, read a GPU trace, or plan support for a new model with a coding agent.**
 
-[Install](#install) · [Explore the 11 skills](#skills) · [Search model PR history](#model-pr-history)
+[Install](#install) · [Explore the skills](#skills) · [Search model PR history](#model-pr-history)
 
 </div>
 
@@ -39,7 +39,11 @@ ln -sfn "$PWD/model-pr-optimization-history" "$SKILL_DIR/model-pr-history-knowle
 
 ## Skills
 
-The playbooks cover SGLang, vLLM, TensorRT-LLM, and TokenSpeed. Per-model diffusion runs live in [the optimization flows](sglang-diffusion-optimization-flows/).
+The playbooks cover SGLang, vLLM (including MetaX/MACA `vllm` + `vllm_metax`),
+TensorRT-LLM, and TokenSpeed. See the
+[MetaX vLLM support guide](docs/metax-vllm-support.md) for the MetaX skill map
+and runtime contract. Per-model diffusion runs live in
+[the optimization flows](sglang-diffusion-optimization-flows/).
 
 | Skill | Use it when |
 | --- | --- |
@@ -50,10 +54,15 @@ The playbooks cover SGLang, vLLM, TensorRT-LLM, and TokenSpeed. Per-model diffus
 | [`torch-profiler-layer-track`](skills/torch-profiler-layer-track/) | Add verified layer-number guides and compact GPU lanes to a trace for Perfetto navigation. |
 | [`model-compute-simulation`](skills/model-compute-simulation/) | Estimate operator shapes, FLOPs, and MFU for a serving shape, or map kernels back to operators. |
 | [`sglang-model-day0-support`](skills/model-optimization/sglang-model-day0-support/) | Turn a new model architecture into an SGLang Day-0 PR DAG, validation matrix, and release lock. |
-| [`sglang-prod-incident-triage`](skills/sglang-prod-incident-triage/) | Turn queue growth, timeouts, wrong outputs, crashes, or stalls into a replay and the next debug step. |
+| [`vllm-metax-model-support`](skills/model-optimization/vllm-metax-model-support/) | Plan, implement, trim, and validate model support and custom operators on MetaX/MACA vLLM (`vllm` + `vllm_metax` out-of-tree plugin). |
+| [`sglang-prod-incident-triage`](skills/sglang-prod-incident-triage/) | Turn SGLang queue growth, timeouts, wrong outputs, crashes, or stalls into a replay and the next debug step. |
+| [`vllm-prod-incident-triage`](skills/vllm-prod-incident-triage/) | Collect read-only vLLM / vLLM-MetaX endpoint, metrics, and `mx-smi` bundles, classify MACA/vLLM V1 failure signatures, and route to replay, profiling, or `msprobe` precision RCA. |
 | [`model-architecture-diagram`](skills/model-architecture-diagram/) | Return original public architecture diagrams for popular LLM, VLM, MoE, OCR, and diffusion families. |
 | [`sglang-explainer-video`](skills/sglang-explainer-video/) | Turn an SGLang PR number or a technical article into a Chinese explainer video that fully explains its algorithms and code (length follows the material), with edge-tts narration, word-synced bilingual captions, a cover designed for each video, and ending links to the source and the cookbook, rendered with HyperFrames. |
 | [`model-pr-history-knowledge`](model-pr-optimization-history/) | Look up a checkpoint's implementation history and read the reviewed upstream changes before planning an optimization. |
+| [`maca-platform-reference`](skills/maca-platform-reference/) | Work on MetaX/MACA (C500/C550) GPU hosts: probe a hardware manifest, apply MACA measurement discipline and incident playbooks, route kernels (MCTlass/mcTriton), and delegate to the MetaX SGLang/vLLM skill set. |
+| [`sglang-eager-op-inventory`](skills/sglang-eager-op-inventory/) | Capture eager-mode SGLang prefill/decode operator inventories, map kernels to Python source, scan env gates, and verify env-variable effects with A/B diffs on MACA/NVIDIA. |
+| [`vllm-eager-op-inventory`](skills/vllm-eager-op-inventory/) | Capture eager-mode vLLM + `vllm_metax` prefill/decode operator inventories, map `torch_maca` kernels to Python source, scan `VLLM_METAX_*`/`VLLM_*` env gates, and verify effects with A/B diffs. |
 
 ## Model PR History
 
@@ -94,6 +103,9 @@ Previous releases: [v0.1.5](release-notes/v0.1.5.md), [v0.1.0](release-notes/v0.
   trace for a new capture.
 - Performance claims are scoped to the exact model, hardware, precision,
   workload, and framework revisions; accuracy is checked on the real path.
+- On MetaX/MACA hosts, every result records the platform manifest and the
+  provenance five-tuple (hostname, PID1/boot_id, MACA/driver, torch,
+  framework); a result from a different stack is not comparable.
 - Historical PR evidence keeps its audit date; a source refresh is not a GPU
   rerun.
 

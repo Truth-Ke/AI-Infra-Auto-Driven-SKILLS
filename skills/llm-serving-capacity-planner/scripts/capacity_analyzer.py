@@ -191,11 +191,15 @@ class VllmMemoryInfo:
 
 @dataclass
 class NvidiaSmiEntry:
-    """One row from nvidia-smi query output."""
+    """One row from nvidia-smi or mx-smi (HBM only; XTT sysmem kept separate)."""
 
     index: int
     memory_used_mib: int
     memory_free_mib: int
+    xtt_used_mib: Optional[int] = None
+    xtt_total_mib: Optional[int] = None
+    device_model: Optional[str] = None
+    source: str = "nvidia-smi"
 
 
 @dataclass
@@ -507,6 +511,103 @@ def parse_vllm_memory_line(
         matched = True
 
     return matched
+
+
+def _mx_size_to_mib(value_str: str) -> Optional[int]:
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(KB|MB|GB|B)?", value_str.replace(",", ""), re.I)
+    if not m:
+        return None
+    val = float(m.group(1))
+    unit = (m.group(2) or "KB").upper()
+    if unit == "KB":
+        return int(round(val / 1024.0))
+    if unit == "MB":
+        return int(round(val))
+    if unit == "GB":
+        return int(round(val * 1024.0))
+    return int(round(val / (1024.0 * 1024.0)))
+
+
+def parse_mx_smi_memory(text: str) -> List[NvidiaSmiEntry]:
+    """Parse `mx-smi --show-memory` output.
+
+    Records device HBM (`vram total`/`vram used`) in memory_used_mib / memory_free_mib,
+    and keeps GPU-accessible host memory (`xtt_*`) strictly separate.
+    """
+    blocks: Dict[int, Dict[str, str]] = {}
+    models: Dict[int, str] = {}
+    cur: Optional[int] = None
+    for line in text.splitlines():
+        head = re.match(r"^GPU#(\d+)\s+(\S+)", line.strip())
+        if head:
+            cur = int(head.group(1))
+            models[cur] = head.group(2)
+            blocks.setdefault(cur, {})
+            continue
+        if cur is None:
+            continue
+        kv = re.match(r"^\s*([A-Za-z][A-Za-z0-9_ ]*?)\s*:\s*(.+?)\s*$", line)
+        if kv:
+            blocks[cur][kv.group(1).strip().lower().replace(" ", "_")] = kv.group(2).strip()
+
+    entries: List[NvidiaSmiEntry] = []
+    for idx in sorted(blocks):
+        b = blocks[idx]
+        total = _mx_size_to_mib(b.get("vram_total", "") or b.get("vis_vram_total", ""))
+        used = _mx_size_to_mib(b.get("vram_used", "") or b.get("vis_vram_used", ""))
+        if total is None or used is None:
+            continue
+        xtt_total = _mx_size_to_mib(b.get("xtt_total", "")) if "xtt_total" in b else None
+        xtt_used = _mx_size_to_mib(b.get("xtt_used", "")) if "xtt_used" in b else None
+        entries.append(
+            NvidiaSmiEntry(
+                index=idx,
+                memory_used_mib=used,
+                memory_free_mib=max(0, total - used),
+                xtt_used_mib=xtt_used,
+                xtt_total_mib=xtt_total,
+                device_model=models.get(idx),
+                source="mx-smi",
+            )
+        )
+    return entries
+
+
+def parse_mx_smi_manifest(manifest: Dict) -> List[NvidiaSmiEntry]:
+    """Parse JSON produced by `maca-platform-reference/scripts/mx_smi_manifest.py`.
+
+    Uses `hbm_total_bytes` / `hbm_used_bytes` for HBM capacity and preserves
+    `gpu_accessible_sysmem_*_bytes` (XTT) separately without ever adding them.
+    """
+    entries: List[NvidiaSmiEntry] = []
+    for dev in manifest.get("devices") or []:
+        if not isinstance(dev, dict):
+            continue
+        mem = dev.get("memory")
+        if not isinstance(mem, dict):
+            continue
+        total_b = mem.get("hbm_total_bytes") or mem.get("vis_vram_total_bytes")
+        used_b = mem.get("hbm_used_bytes")
+        if used_b is None:
+            used_b = mem.get("vis_vram_used_bytes")
+        if total_b is None or used_b is None:
+            continue
+        total_mib = int(round(total_b / (1024 * 1024)))
+        used_mib = int(round(used_b / (1024 * 1024)))
+        xtt_total_b = mem.get("gpu_accessible_sysmem_total_bytes")
+        xtt_used_b = mem.get("gpu_accessible_sysmem_used_bytes")
+        entries.append(
+            NvidiaSmiEntry(
+                index=int(dev["index"]),
+                memory_used_mib=used_mib,
+                memory_free_mib=max(0, total_mib - used_mib),
+                xtt_used_mib=int(round(xtt_used_b / (1024 * 1024))) if xtt_used_b is not None else None,
+                xtt_total_mib=int(round(xtt_total_b / (1024 * 1024))) if xtt_total_b is not None else None,
+                device_model=dev.get("model"),
+                source="mx-smi-manifest",
+            )
+        )
+    return entries
 
 
 def parse_nvidia_smi(text: str) -> List[NvidiaSmiEntry]:
@@ -1398,28 +1499,50 @@ def format_breakdown_table(bd: MemoryBreakdown) -> str:
 
 
 def format_smi_table(smi_entries: List[NvidiaSmiEntry]) -> str:
-    """Format nvidia-smi per-rank data as a text table."""
+    """Format nvidia-smi or mx-smi per-rank data as a text table."""
     if not smi_entries:
         return ""
 
+    has_mx = any(e.source != "nvidia-smi" or e.xtt_total_mib is not None for e in smi_entries)
+    title = "mx-smi Per-Rank HBM Comparison (XTT Sysmem Reported Separately)" if has_mx else "nvidia-smi Per-Rank Comparison"
+    width = 86 if has_mx else 60
     lines = []
-    lines.append("=" * 60)
-    lines.append("nvidia-smi Per-Rank Comparison")
-    lines.append("=" * 60)
+    lines.append("=" * width)
+    lines.append(title)
+    lines.append("=" * width)
     lines.append("")
-    lines.append(
-        f"{'Rank':>4}  {'Used (MiB)':>12}  {'Used (GiB)':>12}  {'Free (MiB)':>12}"
-    )
-    lines.append("-" * 60)
+    if has_mx:
+        lines.append(
+            f"{'Rank':>4}  {'HBM Used (MiB)':>14}  {'HBM Used (GiB)':>14}  {'HBM Free (MiB)':>14}  {'XTT Used/Total (GiB)':>24}"
+        )
+    else:
+        lines.append(
+            f"{'Rank':>4}  {'Used (MiB)':>12}  {'Used (GiB)':>12}  {'Free (MiB)':>12}"
+        )
+    lines.append("-" * width)
 
     for e in smi_entries:
-        lines.append(
-            f"{e.index:>4}  {e.memory_used_mib:>12}  {e.memory_used_mib / 1024:>12.2f}  {e.memory_free_mib:>12}"
-        )
+        if has_mx:
+            xtt_str = (
+                f"{e.xtt_used_mib / 1024:.2f} / {e.xtt_total_mib / 1024:.2f}"
+                if e.xtt_used_mib is not None and e.xtt_total_mib is not None
+                else "n/a"
+            )
+            lines.append(
+                f"{e.index:>4}  {e.memory_used_mib:>14}  {e.memory_used_mib / 1024:>14.2f}  {e.memory_free_mib:>14}  {xtt_str:>24}"
+            )
+        else:
+            lines.append(
+                f"{e.index:>4}  {e.memory_used_mib:>12}  {e.memory_used_mib / 1024:>12.2f}  {e.memory_free_mib:>12}"
+            )
 
-    lines.append("-" * 60)
+    lines.append("-" * width)
     avg = sum(e.memory_used_mib for e in smi_entries) / len(smi_entries)
-    lines.append(f"{'Avg':>4}  {avg:>12.0f}  {avg / 1024:>12.2f}")
+    if has_mx:
+        lines.append(f"{'Avg':>4}  {avg:>14.0f}  {avg / 1024:>14.2f}")
+        lines.append("Note: XTT is GPU-accessible host system memory and is never added to HBM capacity.")
+    else:
+        lines.append(f"{'Avg':>4}  {avg:>12.0f}  {avg / 1024:>12.2f}")
     lines.append("")
     return "\n".join(lines)
 
@@ -1836,6 +1959,16 @@ def generate_json_report(
                 "rank": e.index,
                 "used_mib": e.memory_used_mib,
                 "free_mib": e.memory_free_mib,
+                **(
+                    {
+                        "source": e.source,
+                        "device_model": e.device_model,
+                        "xtt_used_mib": e.xtt_used_mib,
+                        "xtt_total_mib": e.xtt_total_mib,
+                    }
+                    if e.source != "nvidia-smi" or e.xtt_total_mib is not None
+                    else {}
+                ),
             }
             for e in smi_entries
         ],
@@ -1968,6 +2101,16 @@ def main():
         help="Path to nvidia-smi CSV output file (optional)",
     )
     parser.add_argument(
+        "--mx-smi-manifest",
+        default=None,
+        help="Path to JSON manifest produced by maca-platform-reference/scripts/mx_smi_manifest.py (optional)",
+    )
+    parser.add_argument(
+        "--mx-smi-file",
+        default=None,
+        help="Path to raw `mx-smi --show-memory` output file (optional)",
+    )
+    parser.add_argument(
         "--gpu",
         default=None,
         help="GPU type (e.g. h20, h100, h200, b200). Auto-detected if omitted.",
@@ -2029,10 +2172,16 @@ def main():
     except ValueError as exc:
         parser.error(str(exc))
 
-    # Load nvidia-smi
+    # Load nvidia-smi or mx-smi
     smi_entries = []
-    if args.nvidia_smi_file and os.path.exists(args.nvidia_smi_file):
-        with open(args.nvidia_smi_file) as f:
+    if args.mx_smi_manifest and os.path.exists(args.mx_smi_manifest):
+        with open(args.mx_smi_manifest, encoding="utf-8") as f:
+            smi_entries = parse_mx_smi_manifest(json.load(f))
+    elif args.mx_smi_file and os.path.exists(args.mx_smi_file):
+        with open(args.mx_smi_file, encoding="utf-8") as f:
+            smi_entries = parse_mx_smi_memory(f.read())
+    elif args.nvidia_smi_file and os.path.exists(args.nvidia_smi_file):
+        with open(args.nvidia_smi_file, encoding="utf-8") as f:
             smi_text = f.read()
         smi_entries = parse_nvidia_smi(smi_text)
 

@@ -58,6 +58,13 @@ Hy4, dots3 and LongCat must not be treated as homogeneous V3 MLA.
 Read layer count from config: V4 Flash has 43 layers, Pro 61, V4.1 40.
 These anchor families are source-verified for SGLang/vLLM, with backend and
 phase caveats; TensorRT-LLM/TokenSpeed cadence requires separate trace evidence.
+On MetaX/MACA hosts, `scripts/model_profiles.py` includes universal kernel
+category and simplify rules for `mccl`, `mcblas`, `mctlass`, `b16gemvt`,
+`_triton_mrope`, and `_hc_silu`, but layer-boundary anchor symbols still come
+from the installed libraries rather than NVIDIA-verified names: capture a real
+trace first, then pass the observed anchor explicitly (`--anchor-kernel`) or
+add it to `scripts/model_profiles.py`. Do not assume a CUDA symbol exists on
+MACA.
 
 ## Prerequisites
 
@@ -87,7 +94,9 @@ selection can invalidate cached inputs. It always needs explicit anchor
 and cadence evidence; a vanished stats/norm launch is not a missing layer.
 See the [current boundary matrix](../llm-torch-profiler-analysis/references/fuse-overlap-catalog.md#residual-mixing-and-collective-epilogues).
 FlashMLA's `flash_fwd_mla_combine` depends on backend and split count; SM100
-SGLang V3 defaults to TRT-LLM MLA, while DSA models use DSA.
+SGLang V3 defaults to TRT-LLM MLA, while DSA models use DSA. On MetaX/MACA,
+the attention anchor is whatever the installed attention library emits —
+identify it from the trace before choosing a boundary.
 
 All scripts accept `--blocks-per-layer K --anchor-offset I --pid PID --device D`.
 `I` is a verified first-layer anchor in the selected GPU, not inferred from
@@ -98,8 +107,8 @@ supply the observed `--anchor-kernel`, `--blocks-per-layer 2` and
 `--extra-anchors-per-pass 1`. The first extra match ends the final decoder
 layer. All three analyzers preserve the original kernel indices and exclude
 logits, sampling and inter-pass work. One H200 CUDA Graph norm
-signature occurred 187 times per DECODE step for a 93-layer target. Recheck
-the symbol and its cadence on the actual backend.
+signature occurred 187 times per DECODE step for a 93-layer target (NVIDIA
+example; recheck the symbol and its cadence on the actual backend).
 [SGLang K3 layer and output aggregation](https://github.com/sgl-project/sglang/blob/1e14b05c174142c087e2c88ffc2545c8e673112c/python/sglang/srt/models/kimi_k3.py). For substring anchors, the final interval reaches the end of the selected GPU kernels. Verify that the resulting interval covers the intended layer. Each wall span runs from the first included GPU launch to the latest completion among its kernels. Concurrent streams can overlap adjacent spans.
 
 For a direct Llama checkpoint, all three scripts recognize the SGLang
@@ -116,7 +125,9 @@ pass. Splitting on mode 1 alone shifts the attention and FFN halves by one.
 The B300 MiniCPM5-1B capture used 24 Llama layers, TP1 and eager execution.
 The stage annotation identified one 30-token EXTEND and three single-request
 DECODE steps. Each of the 96 layer intervals contained one paged GQA attention
-kernel and one RoPE launch. Read stage annotations and the capture settings to
+kernel and one RoPE launch. This is an NVIDIA capture; on MetaX/MACA read the
+stage annotations the installed stack emits and verify the attention/RoPE
+symbols on the trace. Read stage annotations and the capture settings to
 distinguish prefill, decode and warm-up. The decoder GPU span covers only the
 selected stack, while a step annotation can also cover embedding, logits and
 other work. [MiniCPM5-1B checkpoint config](https://huggingface.co/openbmb/MiniCPM5-1B/blob/ac83f813ba7da263c51a9f3ec37c2072597e54af/config.json).
@@ -126,7 +137,9 @@ starts L0 at `vllm::rms_norm_kernel`. Its first `fused_add_rms_norm_kernel`
 starts the FFN. The last fused norm closes the stack before logits and
 sampling. This sequence was checked on a Qwen2.5-0.5B-Instruct eager trace
 from vLLM 0.34.0. Newer versions can route the checkpoint through Transformers.
-Check the observed symbols and cadence for each pass.
+Check the observed symbols and cadence for each pass. On MetaX/MACA the norm
+symbols are those of the installed stack; supply the observed anchor instead
+of assuming the CUDA names.
 [Qwen2 decoder norms](https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/vllm/model_executor/models/qwen2.py#L307-L322)
 · [Current registry at inspection](https://github.com/vllm-project/vllm/blob/46996afaef52b75cc74132d197b55ecf4899395b/vllm/model_executor/models/registry.py#L831-L832).
 
@@ -162,7 +175,7 @@ python3 scripts/layer_timeline_analyzer.py \
 ```
 
 The script prints:
-- Per-layer wall-clock time, sum-duration, and category breakdown (MLA, MoE, GEMM, NCCL, MHC, Hadamard)
+- Per-layer wall-clock time, sum-duration, and category breakdown (MLA, MoE, GEMM, NCCL/MCCL, MHC, Hadamard)
 - Layer cluster statistics grouped by type (CSA_C4, HCA_C128, HASH, etc.)
 - All-passes summary showing the first captured pass and subsequent layer-0 timing changes
 
@@ -247,7 +260,7 @@ python3 scripts/layer_timeline_analyzer.py \
 
 Identify:
 - Which layer type dominates (CSA_C4 vs HCA_C128 vs HASH)
-- The MLA / MoE / GEMM / NCCL proportion per layer type
+- The MLA / MoE / GEMM / NCCL-or-MCCL proportion per layer type
 - Which layer type is the best next target
 
 ### Step 3: Compute flow for representative layer(s)
@@ -322,6 +335,8 @@ with its HC combine. The script checks GDN/QSA dispatch per layer, three
 additional grouped norms in the PLE attention half, and a final post-stack
 reader before accepting a pass. One 32-token extend and two single-token
 decode passes each yielded 40 layers, 80 combines, and 84 grouped norms.
+This is an NVIDIA capture. On MetaX/MACA, verify the equivalent combine/norm
+symbols on the installed stack before reusing the boundary rule.
 Use the raw checkpoint config with the three pipeline scripts. A changed
 kernel layout requires an independently verified anchor.
 [Qwen4 layer boundaries](https://github.com/sgl-project/sglang/blob/1e14b05c174142c087e2c88ffc2545c8e673112c/python/sglang/srt/models/qwen4_exp.py)
@@ -330,13 +345,19 @@ kernel layout requires an independently verified anchor.
 
 Kernels are classified by the active ModelProfile's rules. Categories marked
 with (DSv4) are specific to the `dsv4_csa_hca` profile; all profiles include
-the universal categories.
+the universal categories. On MetaX/MACA the concrete symbols come from the
+installed libraries; probe a real trace and extend the profile's rules with the
+observed names. The NVIDIA symbols below remain valid on NVIDIA hosts. Typical
+shares are historical DSv4 observations, not constants — measure them.
 
 | Category | Match Pattern | Profile | Typical Share (DSv4) |
 |---|---|---|---|
 | ★ MLA Attention | `flash_fwd_splitkv_mla` | DSv4, DSv3 | 21-33% |
 | ★ MoE Fused | `fused_moe_kernel` | DSv4, DSv3 | 11-17% |
 | ● NCCL AllReduce | case-insensitive `allreduce`, `all_reduce`, `cross_device_reduce`, `reduce_scatter`, NCCL/Lamport | universal | 5-8% |
+| ● MCCL AllReduce (MACA) | case-insensitive `mccl`, plus the installed collective symbols (probe) | universal | probe |
+| MCTlass GEMM (MACA) | `mctlass`, `mctlassEx` symbols (probe the trace) | universal | probe |
+| McFlashInfer attention (MACA) | attention-library symbols on the installed stack (probe) | DSv4 | probe |
 | GEMM fp8 | `deep_gemm` | universal | 12-25% |
 | GEMM bf16 | `nvjet` | universal | 11-13% |
 | Hadamard Xform | `hadamard` | DSv4 | 0-2.4% |
@@ -368,10 +389,10 @@ Include:
    - Report warm-up status when the capture records it
 4. **Chosen forward pass**: index, stage and rationale
 5. **Per-layer wall-clock and sum-duration table** (from `layer_timeline_analyzer.py --fwd-pass N`):
-   - Columns: L, c_r, Type, Wall(ms), SumDur(ms), MLA, MoE, GEMM, NCCL, MHC, Hadam, AR#, K#
+   - Columns: L, c_r, Type, Wall(ms), SumDur(ms), MLA, MoE, GEMM, NCCL/MCCL, MHC, Hadam, AR#, K#
    - Each row is one layer, with layer type label
 6. **Layer cluster statistics table** grouped by type:
-   - Columns: Cluster, #, Avg Wall(ms), Avg Sum(ms), MLA%, MoE%, GEMM%, NCCL%, MHC%, Hadam%
+   - Columns: Cluster, #, Avg Wall(ms), Avg Sum(ms), MLA%, MoE%, GEMM%, NCCL/MCCL%, MHC%, Hadam%
    - Identifies bottleneck layer type and likely next target
 7. **Compute Flow Table** for selected representative layer(s):
    - Produced by `layer_kernel_breakdown.py --format compute-flow`

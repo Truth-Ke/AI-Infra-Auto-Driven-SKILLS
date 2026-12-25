@@ -97,6 +97,7 @@ _UNIVERSAL_CATEGORY_RULES: List[Tuple[str, str, Callable[[str], bool]]] = [
             "lamport",
             "multimem",
             "nccl",
+            "mccl",
         ),
     ),
     (
@@ -106,10 +107,19 @@ _UNIVERSAL_CATEGORY_RULES: List[Tuple[str, str, Callable[[str], bool]]] = [
     ),
     ("  FP8 Quant", "quant", lambda n: "quant" in n.lower() or "Quant" in n),
     ("  TopK", "topk", lambda n: "topk" in n.lower()),
-    ("  GEMM fp8", "gemm_fp8", _sub("deep_gemm")),
-    ("  GEMM bf16", "gemm_bf16", _sub("nvjet")),
+    ("  RoPE", "rope", _any_sub("rotary_embedding", "_triton_mrope", "rope_kernel")),
+    ("  GEMM fp8", "gemm_fp8", _any_sub("deep_gemm", "fp8gemm", "e4m3_gemm")),
+    (
+        "  GEMM bf16",
+        "gemm_bf16",
+        _any_sub("nvjet", "mcblas", "mctlass", "b16gemvt", "macagemm"),
+    ),
     ("  GEMM f32", "gemm_f32", _sub("sm80_xmma")),
-    ("  Activation", "activation", _any_sub("silu_mul_clamp", "act_and_mul")),
+    (
+        "  Activation",
+        "activation",
+        _any_sub("silu_mul_clamp", "act_and_mul", "silu_and_mul", "gelu_and_mul", "_hc_silu"),
+    ),
     (
         "  RadixSort",
         "radixsort",
@@ -122,6 +132,8 @@ _UNIVERSAL_SIMPLIFY_RULES: List[Tuple[str, str]] = [
     ("void at::native::", ""),
     ("void flashinfer::", ""),
     ("void deep_gemm::sm90_fp8_gemm_1d2d_impl", "deep_gemm::sm90_fp8_gemm_1d2d"),
+    ("void mctlass::Kernel<mctlass::gemm::kernel::MacaGemm", "mctlass::MacaGemm"),
+    ("mcblas__Mck_", "mcblas::"),
     ("void fast_hadamard_transform_kernel", "fast_hadamard_transform_kernel"),
     ("void per_token_group_quant_8bit_kernel", "per_token_group_quant_8bit_kernel"),
     (

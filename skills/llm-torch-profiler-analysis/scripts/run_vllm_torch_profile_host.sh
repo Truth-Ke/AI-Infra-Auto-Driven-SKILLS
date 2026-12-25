@@ -23,7 +23,9 @@ Options:
   --port INT                    Host port for vllm serve.
   --gpus TEXT                   CUDA_VISIBLE_DEVICES value, for example 1 or 2,3,4,5.
   --gpu TEXT                    Alias for --gpus.
-  --image TEXT                  Container image.
+  --image TEXT                  Container image (ignored with --native-python).
+  --platform TEXT               auto|nvidia|maca. Defaults to auto (detects mx-smi).
+  --native-python PATH          Run vllm directly with this Python (inside an existing container) instead of launching Docker.
   --hf-cache PATH               Host Hugging Face cache path.
   --gpu-memory-util FLOAT       vLLM --gpu-memory-utilization.
   --max-model-len INT           vLLM --max-model-len.
@@ -59,6 +61,8 @@ EOF
 }
 
 IMAGE="vllm/vllm-openai:latest"
+PLATFORM="auto"
+NATIVE_PYTHON=""
 HF_CACHE="/data/.cache/huggingface"
 GPU_MEMORY_UTIL=0.90
 MAX_MODEL_LEN=4096
@@ -106,6 +110,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     --image)
       IMAGE="$2"
+      shift 2
+      ;;
+    --platform)
+      PLATFORM="$2"
+      shift 2
+      ;;
+    --native-python)
+      NATIVE_PYTHON="$2"
       shift 2
       ;;
     --hf-cache)
@@ -241,39 +253,12 @@ print(json.dumps({
 PYCONF
 )
 
-docker_args=(
-  create
-  --name "$CONTAINER_NAME"
-  --gpus all
-  --ipc=host
-  --network host
-  -e "CUDA_VISIBLE_DEVICES=$GPUS"
-  -v "$HF_CACHE:/root/.cache/huggingface"
-  -v "$RUN_DIR:$RUN_DIR"
-)
-
-if [[ -n "${HF_TOKEN:-${HUGGINGFACE_HUB_TOKEN:-}}" ]]; then
-  export HF_TOKEN="${HF_TOKEN:-$HUGGINGFACE_HUB_TOKEN}"
-  export HUGGINGFACE_HUB_TOKEN="${HUGGINGFACE_HUB_TOKEN:-$HF_TOKEN}"
-  docker_args+=(-e HF_TOKEN -e HUGGINGFACE_HUB_TOKEN)
-fi
-
-docker_cmd=(
-  "$IMAGE"
-  "$MODEL"
-  --host 0.0.0.0
-  --port "$PORT"
-  --tensor-parallel-size "$TP_SIZE"
-  --max-model-len "$MAX_MODEL_LEN"
-  --gpu-memory-utilization "$GPU_MEMORY_UTIL"
-  --profiler-config "$profiler_config"
-)
-
-if [[ "$ENFORCE_EAGER" -eq 1 ]]; then
-  docker_cmd+=(--enforce-eager)
-fi
-if [[ "$TRUST_REMOTE_CODE" -eq 1 ]]; then
-  docker_cmd+=(--trust-remote-code)
+if [[ "$PLATFORM" == "auto" ]]; then
+  if command -v mx-smi >/dev/null 2>&1; then
+    PLATFORM="maca"
+  else
+    PLATFORM="nvidia"
+  fi
 fi
 
 # Host networking shares the port with every other service on this machine.
@@ -287,29 +272,115 @@ with socket.socket() as sock:
         sys.exit(f"Port {sys.argv[1]} already has a listener")
 PYPORT
 
-container_id=$(docker "${docker_args[@]}" "${docker_cmd[@]}")
-cleanup() {
-  docker logs "$container_id" > "$LOG_PATH" 2>&1 || true
-  docker rm -f "$container_id" >/dev/null 2>&1 || true
-}
-trap cleanup EXIT
-docker start "$container_id" >/dev/null
+if [[ -n "$NATIVE_PYTHON" ]]; then
+  native_cmd=(
+    "$NATIVE_PYTHON" -m vllm.entrypoints.cli.main serve "$MODEL"
+    --host 0.0.0.0
+    --port "$PORT"
+    --tensor-parallel-size "$TP_SIZE"
+    --max-model-len "$MAX_MODEL_LEN"
+    --gpu-memory-utilization "$GPU_MEMORY_UTIL"
+    --profiler-config "$profiler_config"
+  )
+  if [[ "$ENFORCE_EAGER" -eq 1 ]]; then
+    native_cmd+=(--enforce-eager)
+  fi
+  if [[ "$TRUST_REMOTE_CODE" -eq 1 ]]; then
+    native_cmd+=(--trust-remote-code)
+  fi
+  CUDA_VISIBLE_DEVICES="$GPUS" "${native_cmd[@]}" >"$LOG_PATH" 2>&1 &
+  server_pid=$!
+  cleanup() {
+    kill -TERM "$server_pid" >/dev/null 2>&1 || true
+    wait "$server_pid" >/dev/null 2>&1 || true
+  }
+  trap cleanup EXIT
+  ready=0
+  for _ in $(seq 1 180); do
+    if ! kill -0 "$server_pid" >/dev/null 2>&1; then
+      break
+    fi
+    if curl -sf --max-time 2 "http://127.0.0.1:${PORT}/v1/models" >/dev/null; then
+      ready=1
+      break
+    fi
+    sleep 2
+  done
+  if [[ "$ready" -ne 1 ]]; then
+    echo "Server did not become ready on port ${PORT}. Recent logs:" >&2
+    tail -n 120 "$LOG_PATH" >&2 || true
+    exit 1
+  fi
+else
+  docker_args=(
+    create
+    --name "$CONTAINER_NAME"
+    --ipc=host
+    --network host
+    -e "CUDA_VISIBLE_DEVICES=$GPUS"
+    -v "$HF_CACHE:/root/.cache/huggingface"
+    -v "$RUN_DIR:$RUN_DIR"
+  )
+  if [[ "$PLATFORM" == "maca" ]]; then
+    docker_args+=(
+      --device=/dev/dri
+      --device=/dev/mxcd
+      --group-add video
+      --security-opt seccomp=unconfined
+      -e "MACA_PATH=${MACA_PATH:-/opt/maca}"
+    )
+  else
+    docker_args+=(--gpus all)
+  fi
 
-ready=0
-for _ in $(seq 1 180); do
-  if [[ "$(docker inspect --format '{{.State.Running}}' "$container_id")" != "true" ]]; then
-    break
+  if [[ -n "${HF_TOKEN:-${HUGGINGFACE_HUB_TOKEN:-}}" ]]; then
+    export HF_TOKEN="${HF_TOKEN:-$HUGGINGFACE_HUB_TOKEN}"
+    export HUGGINGFACE_HUB_TOKEN="${HUGGINGFACE_HUB_TOKEN:-$HF_TOKEN}"
+    docker_args+=(-e HF_TOKEN -e HUGGINGFACE_HUB_TOKEN)
   fi
-  if curl -sf --max-time 2 "http://127.0.0.1:${PORT}/v1/models" >/dev/null; then
-    ready=1
-    break
+
+  docker_cmd=(
+    "$IMAGE"
+    "$MODEL"
+    --host 0.0.0.0
+    --port "$PORT"
+    --tensor-parallel-size "$TP_SIZE"
+    --max-model-len "$MAX_MODEL_LEN"
+    --gpu-memory-utilization "$GPU_MEMORY_UTIL"
+    --profiler-config "$profiler_config"
+  )
+
+  if [[ "$ENFORCE_EAGER" -eq 1 ]]; then
+    docker_cmd+=(--enforce-eager)
   fi
-  sleep 2
-done
-if [[ "$ready" -ne 1 ]]; then
-  echo "Server did not become ready on port ${PORT}. Recent logs:" >&2
-  docker logs "$container_id" 2>&1 | tail -n 120 >&2 || true
-  exit 1
+  if [[ "$TRUST_REMOTE_CODE" -eq 1 ]]; then
+    docker_cmd+=(--trust-remote-code)
+  fi
+
+  container_id=$(docker "${docker_args[@]}" "${docker_cmd[@]}")
+  cleanup() {
+    docker logs "$container_id" > "$LOG_PATH" 2>&1 || true
+    docker rm -f "$container_id" >/dev/null 2>&1 || true
+  }
+  trap cleanup EXIT
+  docker start "$container_id" >/dev/null
+
+  ready=0
+  for _ in $(seq 1 180); do
+    if [[ "$(docker inspect --format '{{.State.Running}}' "$container_id")" != "true" ]]; then
+      break
+    fi
+    if curl -sf --max-time 2 "http://127.0.0.1:${PORT}/v1/models" >/dev/null; then
+      ready=1
+      break
+    fi
+    sleep 2
+  done
+  if [[ "$ready" -ne 1 ]]; then
+    echo "Server did not become ready on port ${PORT}. Recent logs:" >&2
+    docker logs "$container_id" 2>&1 | tail -n 120 >&2 || true
+    exit 1
+  fi
 fi
 
 python3 "$SCRIPT_DIR/analyze_llm_torch_profile.py" \

@@ -52,6 +52,8 @@ NON_KERNEL_TRACE_CATEGORIES = (
     "cuda_driver",
     "hip_runtime",
     "hip_driver",
+    "maca_runtime",
+    "maca_driver",
 )
 PYTHON_SCOPE_NAME_PREFIXES = ("python/", "nn.module:")
 PROFILE_WORKLOAD_CHOICES = ("legacy", "prefill", "decode", "both")
@@ -94,6 +96,8 @@ def canonicalize_framework(value: object) -> str:
         "sglang": "sglang",
         "sgl": "sglang",
         "vllm": "vllm",
+        "vllm-metax": "vllm",
+        "metax-vllm": "vllm",
         "trt": "trtllm",
         "tllm": "trtllm",
         "trtllm": "trtllm",
@@ -119,6 +123,8 @@ def _normalize_repo_relative_path_cached(text: str) -> str:
         ("sglang_omni/", "sglang_omni/"),
         ("python/sglang/", "python/sglang/"),
         ("sgl_kernel/", "sgl_kernel/"),
+        ("vllm_metax/", "vllm_metax/"),
+        ("mcoplib/", "mcoplib/"),
         ("vllm/", "vllm/"),
         ("python/tokenspeed/", "python/tokenspeed/"),
         ("tokenspeed/", "tokenspeed/"),

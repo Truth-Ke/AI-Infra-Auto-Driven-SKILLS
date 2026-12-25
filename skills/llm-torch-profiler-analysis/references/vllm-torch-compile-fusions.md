@@ -177,3 +177,27 @@ graph when a native RoPE or norm appears as a generated Triton kernel.
   addresses a conditional stale-write mechanism.
   PIECEWISE does not itself imply absent metadata on [current MRV2](https://github.com/vllm-project/vllm/blob/8a2b2f0de14ca4c3f4c8d1ce71ef0493c8d4a3a1/vllm/v1/worker/gpu/cudagraph_utils.py#L982-L1009). Verify the
   forward context, persistent slot addresses and actual cache-write owner.
+
+## MetaX / MACA (`vllm-metax`) Gating Differences
+
+Do not apply NVIDIA SM90/SM100 or ROCm AITER fusion assumptions directly to
+`vllm-metax`:
+
+- **Platform defaults (`vllm_metax/platform.py`)**:
+  - `use_custom_allreduce()` returns `False`: NVIDIA FlashInfer TRT-LLM
+    `AllReduceFusionPass` and custom multicast AR+RMS fusion are NOT active on
+    MACA.
+  - `get_default_ir_op_priority()` defaults to `["vllm_c", "native"]` (not
+    Inductor `["native"]`) to guard against Inductor accuracy regressions.
+  - `enable_cutedsl_warmup = False` and `enable_flashinfer_autotune = False`;
+    CuTe-DSL and CUDA-only NVFP4 quant fusion passes do not apply.
+  - `compilation_config._attention_ops` appends MACA custom attention/indexer
+    ops (`vllm::mx_sparse_attn_indexer`, `vllm::mx_sparse_attn_indexer_bf16`,
+    `vllm::mx_sparse_attn_indexer_int8`, `vllm::mx_deepseek_v4_attention`) so
+    piecewise graph splitting treats them as opaque attention boundaries.
+  - `USE_PRECOMPILED_KERNEL` is registered in vLLM's compile factors so
+    `mcoplib` (`=1`) and source-built (`=0`) compiled graphs never collide.
+- **Verification rule**: before proposing a fusion on `vllm-metax`, run
+  `vllm-eager-op-inventory` to verify whether the operator runs via
+  `mcoplib._C` / `mcoplib._moe_C`, `vllm_metax/registry/custom_ops/`, or
+  `mcTriton`, and verify `hasattr`/schema support on the installed stack.

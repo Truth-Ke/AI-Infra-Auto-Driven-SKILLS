@@ -46,7 +46,8 @@ FP32 scores. Whole-model MFU uses the selected dtype's peak, so measure the
 router separately for a precision-specific utilization figure. The NVIDIA
 BF16/FP16 path multiplies the attention result by the sigmoid gate in a separate
 `_attention_gate_kernel`. When that name appears in kernel detail, its
-duration maps to `attention_gate_mul`. Aggregated timing can use the explicit
+duration maps to `attention_gate_mul`. On MetaX/MACA the fused gate kernel
+name differs; probe the trace before mapping it. Aggregated timing can use the explicit
 `attention_gate` category. A generic GEMM duration only covers the projection
 portion of this gate. Sigmoid instruction cost and Granite's embedding, residual
 and logits scaling are omitted from the estimate.
@@ -201,6 +202,13 @@ capacity is physical maximum, not usable allocation. `--dtype` accepts bf16,
 fp8/mxfp8 and fp4/mxfp4/nvfp4; INT8 must use its separately published peak. Use aliases such as `--gpu h100`, `--gpu b2000`, or `--gpu b200` when
 running on those local boxes.
 
+On MetaX/MACA, a peak is usable only when the table entry carries a measured
+or official value for the installed SKU; otherwise MFU is refused instead of
+estimated. Probe the host with the maca skill's manifest, record the exact
+SKU and stack, and treat any dtype peak that was not recorded for that stack
+as unknown. Do not derive a MetaX MFU from an NVIDIA peak or from a marketing
+number without a source.
+
 ### Step 4: Per-operator MFU with kernel-level latency
 
 When you have per-kernel measured latency, compute per-operator MFU by mapping
@@ -338,7 +346,8 @@ python3 skills/model-compute-simulation/scripts/model_compute_simulator.py Qwen/
 python3 skills/model-compute-simulation/scripts/model_compute_simulator.py google/gemma-4-E2B-it --layer 15 --context-len 8192 --format json
 ```
 
-Qwen4-35B-A3B, FP8 and NVFP4 share a 40-layer target architecture. L1 has
+Qwen4-35B-A3B, FP8 and NVFP4 share a 40-layer target architecture (NVFP4 is
+an NVIDIA-only export; on MetaX resolve the checkpoint by its own config). L1 has
 the n-gram per-layer embedding (PLE) projections and depthwise convolution.
 Every fourth layer, starting at L3, uses a gated attention output and a QSA
 indexer. Its query and key projection scores completed four-token groups.
@@ -346,8 +355,9 @@ Attention reads up to 512 selected groups plus the current partial group.
 At both the attention and FFN boundaries, the HC reader projects all streams
 down to rank 256 and back to their full width. Each writer projects all
 streams to four injection gates. The final HC reader has no writer.
-The reported score FLOPs are a logical upper bound. The CUDA fast top-k path
-can skip scoring short rows. Target estimates exclude draft execution, vision
+The reported score FLOPs are a logical upper bound. A hardware fast top-k path
+can skip scoring short rows; verify its behavior on the installed stack.
+Target estimates exclude draft execution, vision
 and quantization-specific overhead. [Checkpoint](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/e45bb9529f2e6c3f4c2c91984926a3e1619f296d/config.json)
 · [SGLang PLE and layer dispatch](https://github.com/sgl-project/sglang/blob/1e14b05c174142c087e2c88ffc2545c8e673112c/python/sglang/srt/models/qwen4_exp.py)
 · [HC reads and writes](https://github.com/sgl-project/sglang/blob/1e14b05c174142c087e2c88ffc2545c8e673112c/python/sglang/srt/layers/hyperconnection.py)
@@ -424,8 +434,8 @@ When the static template or trace extraction cannot fully confirm the compute pr
 2. **Trace extraction** (`extract_compute_flow_from_trace.py`) — validates template against real execution
 3. **Inference framework source code** — when trace is insufficient (missing `Input Dims`, CUDA Graph replay, compiled kernels without scope), read the model's forward flow directly from the serving framework source:
    - **SGLang**: `python/sglang/srt/models/<model_name>.py` — contains the `forward()` method and `declare_attn`/`declare_ffn` stage boundaries in `python/sglang/srt/layers/layer_boundary/factories.py`
-   - **vLLM**: `vllm/models/<family>/{common,nvidia,amd}/` for migrated 2026 families; older models remain under `model_executor/models`
-   - **TensorRT-LLM**: `tensorrt_llm/_torch/models/modeling_<family>.py` + model configs
+   - **vLLM**: `vllm/models/<family>/{common,nvidia,amd}/` for migrated 2026 families; older models remain under `model_executor/models`. On MetaX vLLM (`vllm-metax`), upstream `vllm` stays unmodified and MetaX overrides live in the out-of-tree plugin `vllm_metax/models/<family>/`, `vllm_metax/registry/`, and `vllm_metax/v1/attention/`; run `skills/model-optimization/vllm-metax-model-support/scripts/inspect_vllm_metax_plugin.py` to confirm which modules are plugin-owned versus upstream-owned.
+   - **TensorRT-LLM**: `tensorrt_llm/_torch/models/modeling_<family>.py` + model configs (NVIDIA-only)
 
    When consulting framework source, focus on:
    - The `forward()` method: operator call order and residual connections
@@ -440,7 +450,7 @@ When the static template or trace extraction cannot fully confirm the compute pr
 
 | Limitation | Detail | Workaround |
 |---|---|---|
-| `record_shapes=True` required | Trace must be captured with shape recording enabled; without it, `Input Dims` fields are absent and FLOPs cannot be computed | Enable shape recording explicitly in the deployed profiler: stacks and shapes are distinct settings. SGLang defaults may be disabled by environment; TokenSpeed helper sends `record_shapes=false`. Inspect TensorRT-LLM `_torch/pyexecutor/profiling.py` for a recorded mapping build |
+| `record_shapes=True` required | Trace must be captured with shape recording enabled; without it, `Input Dims` fields are absent and FLOPs cannot be computed | Enable shape recording explicitly in the deployed profiler: stacks and shapes are distinct settings. SGLang defaults may be disabled by environment; TokenSpeed helper sends `record_shapes=false`. Inspect TensorRT-LLM `_torch/pyexecutor/profiling.py` for a recorded mapping build; on MetaX verify the installed framework's shape-recording flag |
 | CUDA Graph mode | During graph replay, `cpu_op` events may only appear once (at capture time); shape information for replayed iterations is not re-recorded | The script detects graph capture phases and annotates affected ops; use eager-mode traces for full coverage |
 | TP-sliced dimensions | Trace shows post-TP-split dimensions (e.g. `H/TP`), not the full-model view | Use `--tp` in `--compare` mode to scale trace FLOPs back to full-model equivalents |
 | Scope attribution quality | Python scope depends on `with_stack=True`; some frameworks or compiled paths may produce shallow or missing scope chains | Graceful degradation: ops with unresolved scope are categorized as "other" |
@@ -449,7 +459,7 @@ When the static template or trace extraction cannot fully confirm the compute pr
 ## References
 
 - `references/model-config-index.json`: model configuration parameters (hidden_size, expert counts, MLA ranks, etc.).
-- `references/gpu-specs.json`: GPU peak FLOPS specifications for MFU calculation.
+- `references/gpu-specs.json`: GPU peak FLOPS specifications for MFU calculation. MetaX entries are added only with a measured or official source; probe the host and record the SKU before using a peak.
 - `scripts/extract_compute_flow_from_trace.py`: trace-based compute flow extraction and template validation tool.
 
 Source audit: [SGLang V4](https://github.com/sgl-project/sglang/blob/b1bbd74f287f13ed1276b0403a01ebb55c597e93/python/sglang/srt/models/deepseek_v4.py),
